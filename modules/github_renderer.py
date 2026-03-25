@@ -89,8 +89,10 @@ def _package_assets(scenes, image_paths, audio_paths, music_path,
 def _create_release(run_id):
     """Create a GitHub release to host the assets zip."""
     url  = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
+    import time
+    tag = f"render-{run_id}-{int(time.time())}"
     data = {
-        "tag_name": f"render-{run_id}-{int(__import__("time").time())}",
+        "tag_name":         tag,
         "name":             f"Render {run_id}",
         "body":             f"Assets for render job {run_id}",
         "draft":            False,
