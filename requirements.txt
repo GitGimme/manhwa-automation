@@ -1,0 +1,51 @@
+# ══════════════════════════════════════════════════════════════
+#  Derrion Project — YouTube Automation
+#  Install: pip install -r requirements.txt
+#  Then separately: pip install torch torchvision torchaudio
+# ══════════════════════════════════════════════════════════════
+
+# ── AI APIs ───────────────────────────────────────────────────
+groq                        # Vision (llama-4-scout) + TTS (Orpheus)
+anthropic                   # Claude Sonnet — script generation + thumbnail
+
+# ── Google / YouTube ──────────────────────────────────────────
+google-api-python-client    # YouTube Data API v3
+google-auth-httplib2        # Google auth transport
+google-auth-oauthlib        # OAuth2 flow for YouTube upload
+
+# ── Image / Thumbnail ─────────────────────────────────────────
+Pillow                      # Thumbnail generation
+opencv-python               # Focal point detection (face/body/saliency)
+numpy                       # Array ops
+
+# ── Audio / TTS ───────────────────────────────────────────────
+kokoro                      # Local TTS fallback (requires torch)
+soundfile                   # WAV I/O for Kokoro
+pyttsx3                     # Offline TTS fallback
+pywin32                     # Windows COM for pyttsx3 threading (Windows only)
+
+# ── HTTP / Networking ─────────────────────────────────────────
+requests                    # MangaDex API, Freesound, general HTTP
+
+# ── Spreadsheet ───────────────────────────────────────────────
+openpyxl                    # manhwa_log.xlsx logging
+
+# ── Environment ───────────────────────────────────────────────
+python-dotenv               # Loads config/.env
+
+# ── Trend Detection ───────────────────────────────────────────
+pytrends                    # Google Trends topic generator
+
+# ══════════════════════════════════════════════════════════════
+#  PyTorch — install MANUALLY after the above, do not uncomment
+#  CPU only (laptop / R730xd without GPU):
+#    pip install torch torchvision torchaudio
+#  CUDA (if you add a GPU later):
+#    pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# ══════════════════════════════════════════════════════════════
+
+# ── When on R730xd — swap APIs for local Ollama (free, no limits)
+#  pip install ollama
+#  ollama pull llama3.1:70b
+#  ollama pull llama3.2-vision
+# ══════════════════════════════════════════════════════════════

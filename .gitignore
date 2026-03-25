@@ -1,0 +1,21 @@
+# Assets — too large for GitHub
+assets/
+script_output/
+manhwa_log.xlsx
+
+# Secrets
+config/.env
+config/token.pickle
+config/youtube_credentials.json
+config/tiktok_cookies.txt
+config/checkpoint.json
+
+# Python
+__pycache__/
+*.pyc
+ybot/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
