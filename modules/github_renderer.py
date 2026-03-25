@@ -120,7 +120,11 @@ def _upload_asset(upload_url, zip_path):
         )
 
     if resp.status_code == 201:
-        download_url = resp.json()["browser_download_url"]
+        asset_data   = resp.json()
+        # Use API URL with auth instead of browser_download_url
+        # which redirects and loses auth on private repos
+        asset_id     = asset_data["id"]
+        download_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/assets/{asset_id}"
         print(f"OK")
         return download_url
     print(f"FAILED ({resp.status_code}): {resp.text[:100]}")

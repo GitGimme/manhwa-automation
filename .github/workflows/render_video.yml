@@ -36,8 +36,14 @@ jobs:
 
       - name: Download assets
         run: |
-          curl -L -o assets.zip "${{ github.event.inputs.asset_url }}"
+          echo "Downloading assets from ${{ github.event.inputs.asset_url }}"
+          curl -L -o assets.zip \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/octet-stream" \
+            "${{ github.event.inputs.asset_url }}"
+          ls -lh assets.zip
           unzip -q assets.zip -d render_assets
+          ls -la render_assets/
 
       - name: Build video
         run: |
