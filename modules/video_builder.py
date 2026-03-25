@@ -35,6 +35,7 @@ MUSIC_VOLUME = 0.12
 FAST_MODE       = os.getenv("FAST_MODE",       "false").lower() == "true"
 USE_MODAL       = os.getenv("USE_MODAL",        "false").lower() == "true"
 USE_SHOTSTACK   = os.getenv("USE_SHOTSTACK",    "false").lower() == "true"
+USE_GITHUB      = os.getenv("USE_GITHUB",       "false").lower() == "true"
 ENCODE_PRESET   = os.getenv("ENCODE_PRESET",    "veryfast")
 ENCODE_CRF      = int(os.getenv("ENCODE_CRF",   "23"))
 PARALLEL_SCENES = int(os.getenv("PARALLEL_SCENES", "1"))  # 1 = safe for Pi RAM
@@ -502,6 +503,21 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
     Returns path to final MP4.
     """
     print(f"[VideoBuilder] Building video for {manhwa['title']} Chapter {chapter_number}...")
+
+    # ── GitHub Actions render ────────────────────────────────────────────────
+    if USE_GITHUB:
+        print("[VideoBuilder] USE_GITHUB=true — sending to GitHub Actions...")
+        try:
+            from modules.github_renderer import render_with_github_actions
+            result = render_with_github_actions(
+                scenes, image_paths, audio_paths, music_path,
+                run_id, manhwa, chapter_number
+            )
+            if result:
+                return result
+            print("[VideoBuilder] GitHub Actions failed — falling back")
+        except Exception as e:
+            print(f"[VideoBuilder] GitHub error: {e} — falling back")
 
     # ── Shotstack cloud render ────────────────────────────────────────────────
     if USE_SHOTSTACK:

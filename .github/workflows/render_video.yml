@@ -1,0 +1,54 @@
+name: Render Manhwa Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run ID for this render job'
+        required: true
+      manhwa:
+        description: 'Manhwa title'
+        required: true
+      chapter:
+        description: 'Chapter number'
+        required: true
+      asset_url:
+        description: 'URL to download assets zip'
+        required: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg python3-pip
+          ffmpeg -version
+
+      - name: Install Python deps
+        run: pip3 install Pillow requests python-dotenv
+
+      - name: Download assets
+        run: |
+          curl -L -o assets.zip "${{ github.event.inputs.asset_url }}"
+          unzip -q assets.zip -d render_assets
+
+      - name: Build video
+        run: |
+          python3 .github/scripts/render.py \
+            --run_id "${{ github.event.inputs.run_id }}" \
+            --manhwa "${{ github.event.inputs.manhwa }}" \
+            --chapter "${{ github.event.inputs.chapter }}"
+
+      - name: Upload finished video
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ github.event.inputs.run_id }}
+          path: output/*.mp4
+          retention-days: 3
