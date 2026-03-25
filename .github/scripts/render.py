@@ -61,7 +61,7 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
             safe=text.replace("'","\\'").replace(":","\\:")
             vf+=f",drawtext=text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=(w-text_w)/2:y=h-th-40:enable='between(t,{i*secs_per:.3f},{(i+1)*secs_per:.3f})'"
     cmd=["ffmpeg","-y","-loglevel","error","-loop","1","-i",panel_path,"-i",audio_path,"-vf",vf,"-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-c:a","aac","-b:a","192k","-t",str(duration),"-pix_fmt","yuv420p","-r",str(FPS),"-shortest",output_path]
-    r=subprocess.run(cmd,capture_output=True,text=True,timeout=300)
+    r=subprocess.run(cmd,capture_output=True,text=True,timeout=int(duration * 3 + 60))
     if r.returncode!=0: print(f"  ffmpeg error: {r.stderr[-200:]}"); return None
     return output_path
 
