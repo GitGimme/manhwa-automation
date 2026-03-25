@@ -1,50 +1,111 @@
 """
-paths.py
-Central path configuration for the youtube_automation project.
+paths.py — Central path configuration
 
-On Ubuntu with vault storage:  VAULT_ROOT = /home/staci/Desktop/vault
-On Windows (local):            VAULT_ROOT = None  (uses local assets/ folder)
+All paths derive from VAULT_ROOT so the whole project
+is portable between machines.
 
-Set VAULT_ROOT in config/.env:
-    VAULT_ROOT=/home/staci/Desktop/vault
+Structure:
+  assets/
+    audio/
+      {Manhwa_Title}/
+        ch{NNN}/
+          scene_{NN}.wav
+    panels/
+      {Manhwa_Title}/
+        ch{NNN}/
+          panel_{NNN}.jpg
+    output/
+      {Manhwa_Title}/
+        ch{NNN}/
+          {run_id}_final.mp4
+    music/
+      {run_id}_music.mp3
+    thumbnails/
+      {run_id}_thumb.jpg
+  sessions/
+    {Manhwa_Title}/
+      ch{NNN}.json
 """
 
 import os
-from dotenv import load_dotenv
+import re
 
-load_dotenv(os.path.join(os.path.dirname(__file__), "..", "config", ".env"))
+# ── Root ──────────────────────────────────────────────────────────────────────
 
-# If VAULT_ROOT is set in .env, all assets go there
-# Otherwise fall back to local assets/ folder inside the project
-_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_VAULT        = os.getenv("VAULT_ROOT", "").strip()
-_BASE         = _VAULT if _VAULT else os.path.join(_PROJECT_ROOT, "assets")
+def _load_vault_root():
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "config", ".env")
+    if os.path.exists(env_path):
+        for line in open(env_path):
+            if line.strip().startswith("VAULT_ROOT="):
+                return line.strip().split("=", 1)[1].strip()
+    return os.path.dirname(os.path.abspath(__file__))
 
-# ── Asset directories ─────────────────────────────────────────────────────────
-AUDIO_DIR        = os.path.join(_BASE, "audio")
-PANELS_DIR       = os.path.join(_BASE, "panels")
-OUTPUT_DIR       = os.path.join(_BASE, "output")
-THUMBNAILS_DIR   = os.path.join(_BASE, "thumbnails")
-MUSIC_DIR        = os.path.join(_BASE, "music")
-VOICE_SAMPLES_DIR= os.path.join(_BASE, "voice_samples")
-SCRIPT_OUTPUT_DIR= os.path.join(_BASE, "script_output")
-IMAGES_DIR       = os.path.join(_BASE, "images")
+VAULT_ROOT   = _load_vault_root()
+ASSETS_DIR   = os.path.join(VAULT_ROOT, "assets")
+SESSIONS_DIR = os.path.join(VAULT_ROOT, "sessions")
 
-# ── Auto-create all directories ───────────────────────────────────────────────
-for _d in [AUDIO_DIR, PANELS_DIR, OUTPUT_DIR, THUMBNAILS_DIR,
-           MUSIC_DIR, VOICE_SAMPLES_DIR, SCRIPT_OUTPUT_DIR, IMAGES_DIR]:
-    os.makedirs(_d, exist_ok=True)
+# Legacy flat dirs (kept for migration)
+AUDIO_DIR_FLAT  = os.path.join(ASSETS_DIR, "audio")
+PANELS_DIR_FLAT = os.path.join(ASSETS_DIR, "panels")
+OUTPUT_DIR_FLAT = os.path.join(ASSETS_DIR, "output")
+MUSIC_DIR       = os.path.join(ASSETS_DIR, "music")
+THUMB_DIR       = os.path.join(ASSETS_DIR, "thumbnails")
 
-
-def get_base():
-    return _BASE
+# Aliases for backward compatibility
+PANELS_DIR = PANELS_DIR_FLAT
+AUDIO_DIR  = AUDIO_DIR_FLAT
+OUTPUT_DIR = OUTPUT_DIR_FLAT
 
 
-def summary():
-    print(f"[Paths] Base: {_BASE}")
-    print(f"[Paths] Audio:     {AUDIO_DIR}")
-    print(f"[Paths] Panels:    {PANELS_DIR}")
-    print(f"[Paths] Output:    {OUTPUT_DIR}")
-    print(f"[Paths] Thumbnails:{THUMBNAILS_DIR}")
-    print(f"[Paths] Music:     {MUSIC_DIR}")
-    print(f"[Paths] Scripts:   {SCRIPT_OUTPUT_DIR}")
+# ── Safe name helper ──────────────────────────────────────────────────────────
+
+def safe_name(title):
+    """Convert title to filesystem-safe name preserving case."""
+    return re.sub(r"[^a-zA-Z0-9_]", "_", title)
+
+
+# ── Per-chapter paths ─────────────────────────────────────────────────────────
+
+def chapter_audio_dir(manhwa_title, chapter):
+    return os.path.join(ASSETS_DIR, "audio",
+                        safe_name(manhwa_title), f"ch{int(chapter):03d}")
+
+def chapter_panels_dir(manhwa_title, chapter):
+    return os.path.join(ASSETS_DIR, "panels",
+                        safe_name(manhwa_title), f"ch{int(chapter):03d}")
+
+def chapter_output_dir(manhwa_title, chapter):
+    return os.path.join(ASSETS_DIR, "output",
+                        safe_name(manhwa_title), f"ch{int(chapter):03d}")
+
+def chapter_session_path(manhwa_title, chapter):
+    return os.path.join(SESSIONS_DIR,
+                        safe_name(manhwa_title), f"ch{int(chapter):03d}.json")
+
+def chapter_audio_scene(manhwa_title, chapter, scene_index):
+    return os.path.join(
+        chapter_audio_dir(manhwa_title, chapter),
+        f"scene_{scene_index:02d}.wav"
+    )
+
+def chapter_final_video(manhwa_title, chapter, run_id):
+    return os.path.join(
+        chapter_output_dir(manhwa_title, chapter),
+        f"{run_id}_final.mp4"
+    )
+
+
+# ── Directory creation ────────────────────────────────────────────────────────
+
+def ensure_chapter_dirs(manhwa_title, chapter):
+    """Create all directories for a chapter."""
+    for d in [
+        chapter_audio_dir(manhwa_title, chapter),
+        chapter_panels_dir(manhwa_title, chapter),
+        chapter_output_dir(manhwa_title, chapter),
+        os.path.dirname(chapter_session_path(manhwa_title, chapter)),
+        MUSIC_DIR,
+        THUMB_DIR,
+    ]:
+        os.makedirs(d, exist_ok=True)
