@@ -90,7 +90,7 @@ def _create_release(run_id):
     """Create a GitHub release to host the assets zip."""
     url  = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
     data = {
-        "tag_name":         f"render-{run_id}",
+        "tag_name": f"render-{run_id}-{int(__import__("time").time())}",
         "name":             f"Render {run_id}",
         "body":             f"Assets for render job {run_id}",
         "draft":            False,
