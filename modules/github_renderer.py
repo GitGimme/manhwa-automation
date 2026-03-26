@@ -225,7 +225,7 @@ def _trigger_workflow(run_id, manhwa_title, chapter, asset_url):
     return False
 
 
-def _get_workflow_run(triggered_after=None, timeout=60):
+def _get_workflow_run(triggered_after=None, timeout=120):
     """
     Find the most recently queued/in-progress workflow run.
     triggered_after: ISO timestamp string; only consider runs created after this.

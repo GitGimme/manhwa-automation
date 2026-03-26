@@ -60,9 +60,10 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
                 chunks.append(" ".join(chunk)); chunk=[]
         if chunk: chunks.append(" ".join(chunk))
         secs_per = duration/max(len(chunks),1)
+        font="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
         for i,text in enumerate(chunks):
-            safe=text.replace("'","").replace(":","\\:").replace(",","\\,")
-            vf+=f",drawtext=text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=(w-text_w)/2:y=h-th-40:enable='between(t,{i*secs_per:.2f},{(i+1)*secs_per:.2f})'"
+            safe=text.replace("'","").replace(":","\\:").replace(",","\\,").replace("[","").replace("]","").replace("%","")
+            vf+=f",drawtext=fontfile={font}:text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=(w-text_w)/2:y=h-th-40:enable='between(t,{i*secs_per:.2f},{(i+1)*secs_per:.2f})'"
 
     cmd=["ffmpeg","-y","-loglevel","error",
          "-threads","2",

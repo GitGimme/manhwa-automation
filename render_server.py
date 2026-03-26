@@ -58,6 +58,7 @@ def _run_render_job(job_id, work_dir, run_id, manhwa, chapter):
             if line:
                 print(f"[{job_id[:8]}] {line}", flush=True)
                 jobs[job_id]["progress"] = line
+                jobs[job_id]["log"].append(line)
 
         proc.wait()
 
@@ -126,6 +127,7 @@ def render():
         "output_path": None,
         "work_dir":    work_dir,
         "run_id":      run_id,
+        "log":         [],
     }
     print(f"[{job_id[:8]}] Queued: manhwa={manhwa!r} chapter={chapter} run_id={run_id}")
 
@@ -149,6 +151,14 @@ def status(job_id):
         "progress": job["progress"],
         "error":    job["error"],
     })
+
+
+@app.route("/logs/<job_id>")
+def logs(job_id):
+    job = jobs.get(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    return jsonify({"log": job.get("log", [])})
 
 
 @app.route("/download/<job_id>")
