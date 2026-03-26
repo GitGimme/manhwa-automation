@@ -216,20 +216,49 @@ def run_chapter(manhwa, chapter):
     panel_dir = chapter_panels_dir(title, chapter)
     panels    = []
 
+    def _validate_panels(paths):
+        """Filter out junk files: too small (<30 KB) or sub-thumbnail dimensions."""
+        good, bad = [], []
+        for p in paths:
+            try:
+                if os.path.getsize(p) / 1024 < 30:
+                    bad.append((p, "< 30 KB"))
+                    continue
+                from PIL import Image
+                with Image.open(p) as img:
+                    w, h = img.size
+                if w < 150 or h < 150:
+                    bad.append((p, f"{w}x{h} too small"))
+                    continue
+            except Exception:
+                pass   # unreadable file — keep it, let ffmpeg decide
+            good.append(p)
+        if bad:
+            print(f"  Filtered {len(bad)} junk panel(s):")
+            for p, reason in bad:
+                print(f"    {os.path.basename(p)} — {reason}")
+        return good
+
+
     if session_at_or_past(session, "panels"):
-        panels = sorted([
+        raw = sorted([
             os.path.join(panel_dir, f)
             for f in os.listdir(panel_dir)
             if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
         ]) if os.path.isdir(panel_dir) else []
-        print(f"  {len(panels)} panels already fetched")
+        panels = _validate_panels(raw)
+        print(f"  {len(panels)}/{len(raw)} panels valid (cached)")
     else:
         panels = fetch_panels(manhwa, chapter)
         if not panels:
             print(f"  No panels found for Ch.{chapter}")
             return False
+        panels = _validate_panels(panels)
+        if not panels:
+            print(f"  All fetched panels failed validation")
+            return False
         session = advance_state(title, chapter, "panels")
-        print(f"  {len(panels)} panels fetched")
+        print(f"  {len(panels)} panels fetched and validated")
 
     # ── STEP 3: Scripts ───────────────────────────────────────────────────────
     step(3, "Generating narration scripts")
@@ -334,13 +363,29 @@ def run_chapter(manhwa, chapter):
                 "status":        seg.get("status", "done"),
             })
     else:
-        # Trim if panels < audio
-        if len(panels) < len(audio_paths):
-            print(f"  {len(panels)} panels < {len(audio_paths)} audio scenes "
-                  f"— using first {len(panels)} scenes only")
-            audio_paths = audio_paths[:len(panels)]
-            scenes      = scenes[:len(panels)]
-        image_paths = panels[:len(audio_paths)]
+        # Align lists to shortest common length
+        n = min(len(panels), len(audio_paths), len(scenes))
+        panels_n      = panels[:n]
+        audio_paths_n = audio_paths[:n]
+        scenes_n      = scenes[:n]
+
+        # Apply story filter as aligned (panel, scene, audio) triples
+        from modules.story_filter import is_story_panel as _is_story
+        image_paths, audio_paths, scenes = [], [], []
+        story_skipped = []
+        for i, (img, aud, sc) in enumerate(zip(panels_n, audio_paths_n, scenes_n)):
+            ok, reason = _is_story(img, panel_index=i)
+            if ok:
+                image_paths.append(img)
+                audio_paths.append(aud)
+                scenes.append(sc)
+            else:
+                story_skipped.append((os.path.basename(img), reason))
+        if story_skipped:
+            print(f"  Story filter: skipped {len(story_skipped)} non-story panel(s):")
+            for name, reason in story_skipped:
+                print(f"    {name} — {reason}")
+        print(f"  Sending {len(image_paths)} story panels + audio to renderer")
 
         render_kwargs = dict(
             scenes=scenes,

@@ -30,6 +30,33 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # ── Asset packaging ───────────────────────────────────────────────────────────
 
+MAX_PANEL_WIDTH = 1920  # Railway canvas width — no point sending wider panels
+
+
+def _resize_panel(src_path, max_width=MAX_PANEL_WIDTH):
+    """
+    Return a path to a copy of the panel scaled to max_width wide (keeping
+    aspect ratio). If the panel is already within the limit, returns src_path
+    unchanged. Resized copies land in /tmp and are PNG.
+    """
+    try:
+        from PIL import Image
+        with Image.open(src_path) as img:
+            w, h = img.size
+            if w <= max_width:
+                return src_path
+            new_h   = int(h * max_width / w)
+            resized = img.resize((max_width, new_h), Image.LANCZOS)
+            dst     = os.path.join(
+                tempfile.gettempdir(),
+                f"rw_{os.path.splitext(os.path.basename(src_path))[0]}.png",
+            )
+            resized.save(dst, "PNG", optimize=False)
+            return dst
+    except Exception:
+        return src_path   # fall back to original on any error
+
+
 def _package_assets(scenes, image_paths, audio_paths, music_path,
                     run_id, manhwa, chapter_number):
     """Bundle all assets for one render job into a zip. Returns zip path."""
@@ -38,13 +65,17 @@ def _package_assets(scenes, image_paths, audio_paths, music_path,
     zip_path    = os.path.join(tempfile.gettempdir(), f"{run_id}_railway.zip")
 
     print(f"[Railway] Packaging assets → {os.path.basename(zip_path)}...")
-    narrations = {}
+    narrations  = {}
+    tmp_resized = []   # track temp files to clean up after zip is written
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for i, img in enumerate(image_paths):
             if img and os.path.exists(img):
-                ext = os.path.splitext(img)[1]
-                zf.write(img, f"panels/{manhwa_safe}/ch{ch:03d}/panel_{i+1:03d}{ext}")
+                resized = _resize_panel(img)
+                if resized != img:
+                    tmp_resized.append(resized)
+                ext = os.path.splitext(resized)[1]
+                zf.write(resized, f"panels/{manhwa_safe}/ch{ch:03d}/panel_{i+1:03d}{ext}")
 
         for i, aud in enumerate(audio_paths):
             if aud and os.path.exists(aud):
@@ -58,6 +89,12 @@ def _package_assets(scenes, image_paths, audio_paths, music_path,
                 narrations[str(i)] = scene["narration"]
         if narrations:
             zf.writestr("narrations.json", json.dumps(narrations))
+
+    for f in tmp_resized:
+        try:
+            os.unlink(f)
+        except Exception:
+            pass
 
     mb = os.path.getsize(zip_path) / (1024 * 1024)
     print(f"[Railway] Package ready: {mb:.1f} MB")

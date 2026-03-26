@@ -16,15 +16,17 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "config", ".env"))
 
 from modules.paths import chapter_panels_dir, safe_name
 from modules.chapter_tracker import get_current_manhwa_and_chapter
+from modules.story_filter import is_story_panel
 
 EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 
-def analyse_panel(path):
+def analyse_panel(path, panel_index=None):
     """
-    Return a dict with size_kb, width, height, pass_new, pass_old, reject_reason.
+    Return a dict with size_kb, width, height, pass_new, pass_old, is_story, reject_reason.
     pass_new  = what render.py does now (size + dimensions only)
     pass_old  = what render.py did before (+ black/white ratio + stddev)
+    is_story  = story_filter classification (title pages, blanks → False)
     """
     info = {
         "path":           path,
@@ -36,6 +38,8 @@ def analyse_panel(path):
         "stddev":         None,
         "pass_new":       False,
         "pass_old":       False,
+        "is_story":       True,
+        "story_reason":   "",
         "reject_reason":  "",
     }
 
@@ -80,6 +84,12 @@ def analyse_panel(path):
         info["pass_old"]      = True
         info["reject_reason"] = f"PIL error (treated as pass): {e}"
 
+    # Story filter (independent of size/quality checks)
+    if info["pass_new"]:
+        story_ok, story_reason = is_story_panel(path, panel_index=panel_index)
+        info["is_story"]     = story_ok
+        info["story_reason"] = story_reason
+
     return info
 
 
@@ -116,22 +126,35 @@ def main():
 
     print(f"Scanning {len(panels)} panels in {panel_dir}/\n")
 
-    results        = [analyse_panel(p) for p in panels]
+    results        = [analyse_panel(p, panel_index=i) for i, p in enumerate(panels)]
     pass_new       = [r for r in results if r["pass_new"]]
     old_rejects    = [r for r in results if r["pass_new"] and not r["pass_old"]]
     size_rejects   = [r for r in results if not r["pass_new"]]
-    total_size_mb  = sum(r["size_kb"] for r in pass_new) / 1024
+    story_skipped  = [r for r in pass_new if not r["is_story"]]
+    will_send      = [r for r in pass_new if r["is_story"]]
+    total_size_mb  = sum(r["size_kb"] for r in will_send) / 1024
 
     # ── Summary ──────────────────────────────────────────────────────────────
     print(f"{'─'*64}")
     print(f"  SUMMARY")
     print(f"{'─'*64}")
     print(f"  Total panels       : {len(results)}")
-    print(f"  Pass (current)     : {len(pass_new)}  ← these go to Railway")
+    print(f"  Sent to Railway    : {len(will_send)}  ← story panels only")
+    print(f"  Non-story (skipped): {len(story_skipped)}  ← title pages, blanks, etc.")
     print(f"  Rejected (size/dim): {len(size_rejects)}")
     print(f"  Old filter would   : reject {len(old_rejects)} extra panels that now pass")
-    print(f"  Payload size est.  : {total_size_mb:.1f} MB (panels only)")
+    print(f"  Payload size est.  : {total_size_mb:.1f} MB (story panels only)")
     print()
+
+    # ── Non-story panels filtered out ────────────────────────────────────────
+    if story_skipped:
+        print(f"{'─'*64}")
+        print(f"  NON-STORY (skipped — not sent to Railway)")
+        print(f"{'─'*64}")
+        for r in story_skipped:
+            dim = f"{r['width']}x{r['height']}" if r['width'] else "?"
+            print(f"  {r['name']:<28}  {r['size_kb']:6.1f} KB  {dim:<12}  {r['story_reason']}")
+        print()
 
     # ── Panels rejected by both old and new ──────────────────────────────────
     if size_rejects:
@@ -157,11 +180,11 @@ def main():
         print()
 
     # ── Passing panels (only with --all) ─────────────────────────────────────
-    if args.all and pass_new:
+    if args.all and will_send:
         print(f"{'─'*64}")
-        print(f"  PASSING PANELS")
+        print(f"  STORY PANELS (sent to Railway)")
         print(f"{'─'*64}")
-        for r in pass_new:
+        for r in will_send:
             dim  = f"{r['width']}x{r['height']}" if r['width'] else "?"
             flag = "  [would have failed old]" if not r["pass_old"] else ""
             print(f"  {r['name']:<28}  {r['size_kb']:6.1f} KB  {dim}{flag}")
