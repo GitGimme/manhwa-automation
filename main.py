@@ -52,6 +52,7 @@ from modules.chapter_summarizer import generate_chapter_script
 from modules.voice_generator    import generate_all_scene_audio, get_audio_duration
 from modules.music_fetcher      import fetch_music
 from modules.github_renderer    import render_with_github_actions, split_scenes_into_segments
+USE_RAILWAY = os.getenv("USE_RAILWAY", "false").lower() == "true"
 from modules.youtube_uploader   import (
     upload_longform, upload_short, set_thumbnail,
     upload_segment, upload_full_video,
@@ -309,27 +310,26 @@ def run_chapter(manhwa, chapter):
             update_session(title, chapter, music_path=music_path)
 
     # ── STEP 5: Video ─────────────────────────────────────────────────────────
-    step(5, "Rendering video (GitHub Actions — segmented)")
+    renderer_label = "Railway → GitHub Actions" if USE_RAILWAY else "GitHub Actions"
+    step(5, f"Rendering video ({renderer_label})")
 
-    video_path     = session.get("full_video_path") or session.get("video_path")
+    video_path      = session.get("full_video_path") or session.get("video_path")
     render_segments = []
 
     if session_at_or_past(session, "video") and is_valid_video(video_path):
         print(f"  Video already rendered: {os.path.basename(video_path)}")
         # Reconstruct render_segments from session data for use in Steps 7/8
-        seg_data    = session.get("segments", [])
-        all_audio   = get_chapter_audio_files(title, chapter)
+        seg_data  = session.get("segments", [])
+        all_audio = get_chapter_audio_files(title, chapter)
         for seg in seg_data:
-            si          = seg.get("start_scene", 0)
-            ei          = seg.get("end_scene", si)
-            seg_audios  = all_audio[si:ei+1] if all_audio else []
-            seg_scenes  = scenes[si:ei+1]    if scenes    else []
+            si         = seg.get("start_scene", 0)
+            ei         = seg.get("end_scene", si)
             render_segments.append({
                 "index":         seg.get("index", 0),
                 "video_path":    seg.get("video_path"),
                 "duration":      seg.get("duration", 0.0),
-                "scenes":        seg_scenes,
-                "audio_paths":   seg_audios,
+                "scenes":        scenes[si:ei+1]    if scenes    else [],
+                "audio_paths":   all_audio[si:ei+1] if all_audio else [],
                 "scene_indices": list(range(si, ei + 1)),
                 "status":        seg.get("status", "done"),
             })
@@ -342,7 +342,7 @@ def run_chapter(manhwa, chapter):
             scenes      = scenes[:len(panels)]
         image_paths = panels[:len(audio_paths)]
 
-        full_video_path, render_segments = render_with_github_actions(
+        render_kwargs = dict(
             scenes=scenes,
             image_paths=image_paths,
             audio_paths=audio_paths,
@@ -351,6 +351,34 @@ def run_chapter(manhwa, chapter):
             manhwa=manhwa,
             chapter_number=chapter,
         )
+
+        full_video_path, render_segments = None, []
+
+        # ── Try Railway first ────────────────────────────────────────────────
+        if USE_RAILWAY:
+            print("  [Renderer 1/2] Railway (primary)...")
+            try:
+                from modules.railway_renderer import render_with_railway
+                full_video_path, render_segments = render_with_railway(**render_kwargs)
+                if full_video_path and is_valid_video(full_video_path):
+                    print(f"  [Renderer 1/2] Railway succeeded")
+                else:
+                    print(f"  [Renderer 1/2] Railway returned no valid video — "
+                          f"falling back to GitHub Actions")
+                    full_video_path, render_segments = None, []
+            except Exception as e:
+                print(f"  [Renderer 1/2] Railway error: {e} — "
+                      f"falling back to GitHub Actions")
+                full_video_path, render_segments = None, []
+
+        # ── Fall back to GitHub Actions ──────────────────────────────────────
+        if not full_video_path:
+            label = "[Renderer 2/2]" if USE_RAILWAY else "[Renderer]"
+            print(f"  {label} GitHub Actions...")
+            full_video_path, render_segments = render_with_github_actions(
+                **render_kwargs
+            )
+
         video_path = full_video_path
 
         if not video_path or not is_valid_video(video_path):
