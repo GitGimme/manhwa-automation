@@ -34,7 +34,7 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
     w, h = get_dimensions(panel_path)
     duration = get_audio_duration(audio_path)
     aspect = (w/h) if w and h else 1.0
-    timeout = max(600, int(duration * 4 + 120))
+    timeout = int(duration * 6 + 120)
 
     if aspect < 0.75:
         # Portrait panel — scale width to canvas, then crop sections
@@ -67,6 +67,7 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
             vf+=f",drawtext=text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=(w-text_w)/2:y=h-th-40:enable='between(t,{i*secs_per:.2f},{(i+1)*secs_per:.2f})'"
 
     cmd=["ffmpeg","-y","-loglevel","error",
+         "-threads","2",
          "-loop","1","-i",panel_path,
          "-i",audio_path,
          "-vf",vf,
