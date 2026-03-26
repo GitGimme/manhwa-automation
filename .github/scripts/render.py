@@ -16,17 +16,15 @@ def get_audio_duration(path):
     except: return 5.0
 
 def is_story_panel(path):
+    # Only reject tiny files (thumbnails/spacers) and sub-thumbnail images.
+    # Colour/stddev checks were removed — manhwa panels are black-on-white
+    # and routinely exceed 80% black+white pixels, causing false rejections.
     if os.path.getsize(path)/1024 < 30: return False
     try:
-        from PIL import Image, ImageStat
+        from PIL import Image
         with Image.open(path) as img:
-            w,h = img.size
-            if w<150 or h<150: return False
-            pixels = list(img.convert("RGB").resize((80,80)).getdata())
-            black = sum(1 for r,g,b in pixels if r<40 and g<40 and b<40)
-            white = sum(1 for r,g,b in pixels if r>215 and g>215 and b>215)
-            if (black+white)/len(pixels) > 0.80: return False
-            if sum(ImageStat.Stat(img.convert("RGB")).stddev)/3 < 10: return False
+            w, h = img.size
+            if w < 150 or h < 150: return False
     except: pass
     return True
 
