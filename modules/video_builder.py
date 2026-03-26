@@ -36,6 +36,7 @@ FAST_MODE       = os.getenv("FAST_MODE",       "false").lower() == "true"
 USE_MODAL       = os.getenv("USE_MODAL",        "false").lower() == "true"
 USE_SHOTSTACK   = os.getenv("USE_SHOTSTACK",    "false").lower() == "true"
 USE_GITHUB      = os.getenv("USE_GITHUB",       "false").lower() == "true"
+USE_RAILWAY     = os.getenv("USE_RAILWAY",      "false").lower() == "true"
 ENCODE_PRESET   = os.getenv("ENCODE_PRESET",    "veryfast")
 ENCODE_CRF      = int(os.getenv("ENCODE_CRF",   "23"))
 PARALLEL_SCENES = int(os.getenv("PARALLEL_SCENES", "1"))  # 1 = safe for Pi RAM
@@ -504,20 +505,39 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
     """
     print(f"[VideoBuilder] Building video for {manhwa['title']} Chapter {chapter_number}...")
 
-    # ── GitHub Actions render ────────────────────────────────────────────────
+    # ── Railway render (primary) ──────────────────────────────────────────────
+    if USE_RAILWAY:
+        print("[VideoBuilder] Renderer 1/3: Railway (primary)...")
+        try:
+            from modules.railway_renderer import render_with_railway
+            result = render_with_railway(
+                scenes, image_paths, audio_paths, music_path,
+                run_id, manhwa, chapter_number
+            )
+            video_path = result[0] if isinstance(result, tuple) else result
+            if video_path and os.path.exists(video_path):
+                print(f"[VideoBuilder] Railway succeeded: {os.path.basename(video_path)}")
+                return video_path
+            print("[VideoBuilder] Railway returned no video — trying GitHub Actions")
+        except Exception as e:
+            print(f"[VideoBuilder] Railway error: {e} — trying GitHub Actions")
+
+    # ── GitHub Actions render (fallback) ──────────────────────────────────────
     if USE_GITHUB:
-        print("[VideoBuilder] USE_GITHUB=true — sending to GitHub Actions...")
+        print("[VideoBuilder] Renderer 2/3: GitHub Actions (fallback)...")
         try:
             from modules.github_renderer import render_with_github_actions
             result = render_with_github_actions(
                 scenes, image_paths, audio_paths, music_path,
                 run_id, manhwa, chapter_number
             )
-            if result:
-                return result
-            print("[VideoBuilder] GitHub Actions failed — falling back")
+            video_path = result[0] if isinstance(result, tuple) else result
+            if video_path and os.path.exists(video_path):
+                print(f"[VideoBuilder] GitHub Actions succeeded: {os.path.basename(video_path)}")
+                return video_path
+            print("[VideoBuilder] GitHub Actions failed — falling back to local render")
         except Exception as e:
-            print(f"[VideoBuilder] GitHub error: {e} — falling back")
+            print(f"[VideoBuilder] GitHub Actions error: {e} — falling back to local render")
 
     # ── Shotstack cloud render ────────────────────────────────────────────────
     if USE_SHOTSTACK:
@@ -556,7 +576,8 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
         except Exception as e:
             print(f"[VideoBuilder] Modal failed: {e} — falling back to local render")
 
-    # ── Local render ──────────────────────────────────────────────────────────
+    # ── Local render (last resort) ────────────────────────────────────────────
+    print("[VideoBuilder] Renderer 3/3: local ffmpeg (last resort)...")
     all_clips = []
 
     # Disclaimer card first
