@@ -172,6 +172,6 @@ def download(job_id):
 # ── Entry ─────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
+    port = int(os.environ["PORT"])  # no fallback — Railway always sets this
     print(f"[RenderServer] Listening on 0.0.0.0:{port}")
     app.run(host="0.0.0.0", port=port, threaded=True)

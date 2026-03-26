@@ -2,7 +2,6 @@
   "$schema": "https://railway.app/railway.schema.json",
   "deploy": {
     "startCommand": "python render_server.py",
-    "healthcheckPath": "/health",
-    "healthcheckTimeout": 300
+    "restartPolicyType": "never"
   }
 }
