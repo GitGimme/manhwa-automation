@@ -42,12 +42,9 @@ except ImportError:
     )
     from modules.chapter_tracker import MANHWA_QUEUE
 
-GROQ_API_KEY = ""
-_env = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", ".env")
-if os.path.exists(_env):
-    for _line in open(_env):
-        if _line.strip().startswith("GROQ_API_KEY="):
-            GROQ_API_KEY = _line.strip().split("=", 1)[1].strip()
+from dotenv import load_dotenv
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", ".env"))
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 
 
 # ── Filename parsing ──────────────────────────────────────────────────────────
@@ -271,7 +268,6 @@ def organize_audio(verbose=True):
 
 def _guess_chapter(manhwa_title, run_id):
     """Guess chapter number for a run_id based on existing sessions."""
-    from modules.session_manager import get_all_sessions
     sessions = get_all_sessions(manhwa_title)
     for s in sessions:
         if s.get("run_id") == run_id:

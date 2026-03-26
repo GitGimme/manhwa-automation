@@ -87,24 +87,25 @@ def _package_assets(scenes, image_paths, audio_paths, music_path,
 
 
 def _create_release(run_id):
-    """Create a GitHub release to host the assets zip."""
-    url  = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
-    import time
+    """Create a GitHub release to host the assets zip.
+    Returns (release_id, upload_url, tag_name) or (None, None, None).
+    """
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
     tag = f"render-{run_id}-{int(time.time())}"
     data = {
-        "tag_name":         tag,
-        "name":             f"Render {run_id}",
-        "body":             f"Assets for render job {run_id}",
-        "draft":            False,
-        "prerelease":       True,
+        "tag_name":   tag,
+        "name":       f"Render {run_id}",
+        "body":       f"Assets for render job {run_id}",
+        "draft":      False,
+        "prerelease": True,
     }
     resp = requests.post(url, json=data, headers=HEADERS, timeout=30)
     if resp.status_code == 201:
         release = resp.json()
         print(f"[GitHub] Release created: {release['id']}")
-        return release["id"], release["upload_url"].split("{")[0]
+        return release["id"], release["upload_url"].split("{")[0], tag
     print(f"[GitHub] Release creation failed: {resp.status_code} {resp.text[:200]}")
-    return None, None
+    return None, None, None
 
 
 def _upload_asset(upload_url, zip_path):
@@ -225,12 +226,11 @@ def _download_artifact(workflow_run_id, run_id, output_path):
     return None
 
 
-def _delete_release(release_id):
-    """Clean up the temporary release after render."""
+def _delete_release(release_id, tag_name):
+    """Clean up the temporary release and its tag after render."""
     url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/{release_id}"
     requests.delete(url, headers=HEADERS, timeout=15)
-    # Also delete the tag
-    tag_url = f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/tags/render-{release_id}"
+    tag_url = f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/tags/{tag_name}"
     requests.delete(tag_url, headers=HEADERS, timeout=15)
 
 
@@ -252,7 +252,7 @@ def render_with_github_actions(scenes, image_paths, audio_paths, music_path,
                                 music_path, run_id, manhwa, chapter_number)
 
     # 2. Create release for hosting
-    release_id, upload_url = _create_release(run_id)
+    release_id, upload_url, tag_name = _create_release(run_id)
     if not release_id:
         return None
 
@@ -260,10 +260,12 @@ def render_with_github_actions(scenes, image_paths, audio_paths, music_path,
     asset_url = _upload_asset(upload_url, zip_path)
     os.unlink(zip_path)
     if not asset_url:
+        _delete_release(release_id, tag_name)
         return None
 
     # 4. Trigger workflow
     if not _trigger_workflow(run_id, manhwa["title"], chapter_number, asset_url):
+        _delete_release(release_id, tag_name)
         return None
 
     # 5. Wait for run to appear
@@ -271,19 +273,21 @@ def render_with_github_actions(scenes, image_paths, audio_paths, music_path,
     workflow_run_id = _get_workflow_run(run_id)
     if not workflow_run_id:
         print("[GitHub] Could not find workflow run")
+        _delete_release(release_id, tag_name)
         return None
 
     # 6. Poll until complete
     success = _poll_workflow(workflow_run_id)
     if not success:
         print("[GitHub] Workflow failed or timed out")
+        _delete_release(release_id, tag_name)
         return None
 
     # 7. Download artifact
     output_path = os.path.join(OUTPUT_DIR, f"{run_id}_final.mp4")
     result      = _download_artifact(workflow_run_id, run_id, output_path)
 
-    # 8. Cleanup release
-    _delete_release(release_id)
+    # 8. Cleanup release regardless of download success
+    _delete_release(release_id, tag_name)
 
     return result

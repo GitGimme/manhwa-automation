@@ -251,8 +251,13 @@ def run_chapter(manhwa, chapter):
     if session_at_or_past(session, "video") and is_valid_video(video_path):
         print(f"  ⚡ Video already rendered: {os.path.basename(video_path)}")
     else:
-        # Build image_paths from panels paired with audio
-        image_paths = [panels[i % len(panels)] for i in range(len(audio_paths))]
+        # Pair panels with audio scenes; trim to whichever list is shorter
+        if len(panels) < len(audio_paths):
+            print(f"  ⚠️  {len(panels)} panels < {len(audio_paths)} audio scenes — "
+                  f"video will use first {len(panels)} scenes only")
+            audio_paths = audio_paths[:len(panels)]
+            scenes      = scenes[:len(panels)]
+        image_paths = panels[:len(audio_paths)]
 
         video_path = render_with_github_actions(
             scenes=scenes,
@@ -353,6 +358,15 @@ def run_chapter(manhwa, chapter):
         update_session(title, chapter, shorts_urls=shorts_urls)
         print(f"  ✅ {len(shorts_urls)} Shorts uploaded")
 
+        # Optional TikTok upload of the same clips
+        if UPLOAD_TIKTOK and clips:
+            from modules.tiktok_uploader import upload_clip
+            total = min(len(clips), 10)
+            for i, clip in enumerate(clips[:total]):
+                print(f"  🎵 TikTok {i+1}/{total}...", end=" ", flush=True)
+                ok = upload_clip(clip, manhwa, chapter, i + 1, total)
+                print("OK" if ok else "FAILED")
+
     # ── STEP 9: Advance tracker ───────────────────────────────────────────────
     step(9, "Advancing chapter tracker")
     advance_chapter()
@@ -389,7 +403,7 @@ def main():
     print_dashboard(MANHWA_QUEUE)
 
     # ── Get current chapter ───────────────────────────────────────────────────
-    manhwa, chapter, state = get_current_manhwa_and_chapter()
+    manhwa, chapter, _ = get_current_manhwa_and_chapter()
     print(f"  📚 Working on: {manhwa['title']} Ch.{chapter}")
 
     # ── Run pipeline ──────────────────────────────────────────────────────────

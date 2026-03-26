@@ -33,13 +33,19 @@ import re
 # ── Root ──────────────────────────────────────────────────────────────────────
 
 def _load_vault_root():
+    # Check environment first (set when main.py loads dotenv before imports)
+    val = os.getenv("VAULT_ROOT")
+    if val:
+        return val
+    # Fall back to parsing config/.env (one level up from modules/)
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "config", ".env")
+                            "..", "config", ".env")
     if os.path.exists(env_path):
         for line in open(env_path):
             if line.strip().startswith("VAULT_ROOT="):
                 return line.strip().split("=", 1)[1].strip()
-    return os.path.dirname(os.path.abspath(__file__))
+    # Last resort: project root (parent of the modules/ directory)
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 VAULT_ROOT   = _load_vault_root()
 ASSETS_DIR   = os.path.join(VAULT_ROOT, "assets")
