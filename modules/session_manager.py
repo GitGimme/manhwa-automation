@@ -24,8 +24,27 @@ Example session file:
     "audio_dir":  "assets/audio/Solo_Leveling/ch001",
     "panel_dir":  "assets/panels/Solo_Leveling/ch001",
     "video_path": null,
+    "full_video_path": null,
+    "full_video_url": null,
     "youtube_url": null,
     "shorts_urls": [],
+    "segments": [
+      {
+        "index": 0,
+        "start_scene": 0,
+        "end_scene": 7,
+        "duration": 870.5,
+        "video_path": null,
+        "youtube_url": null,
+        "scheduled_time": null,
+        "status": "done"
+      }
+    ],
+    "shorts": [
+      {"path": "...", "youtube_url": "...", "tiktok_url": null}
+    ],
+    "upload_started_at": null,
+    "upload_completed_at": null,
     "created_at": "2026-03-25T20:00:00",
     "updated_at": "2026-03-25T21:00:00"
   }
@@ -80,19 +99,33 @@ def new_session(manhwa_title, chapter):
     """Create a new session for a chapter."""
     ensure_chapter_dirs(manhwa_title, chapter)
     session = {
-        "manhwa":      manhwa_title,
-        "chapter":     int(chapter),
-        "run_id":      str(uuid.uuid4())[:8],
-        "state":       "pending",
-        "scenes":      0,
-        "audio_dir":   chapter_audio_dir(manhwa_title, chapter),
-        "panel_dir":   chapter_panels_dir(manhwa_title, chapter),
-        "output_dir":  chapter_output_dir(manhwa_title, chapter),
-        "video_path":  None,
-        "youtube_url": None,
-        "shorts_urls": [],
-        "created_at":  datetime.now().isoformat(),
-        "updated_at":  datetime.now().isoformat(),
+        "manhwa":               manhwa_title,
+        "chapter":              int(chapter),
+        "run_id":               str(uuid.uuid4())[:8],
+        "state":                "pending",
+        "scenes":               0,
+        "audio_dir":            chapter_audio_dir(manhwa_title, chapter),
+        "panel_dir":            chapter_panels_dir(manhwa_title, chapter),
+        "output_dir":           chapter_output_dir(manhwa_title, chapter),
+        # ── video paths ───────────────────────────────────────────────────────
+        "video_path":           None,
+        "full_video_path":      None,
+        # ── upload tracking ───────────────────────────────────────────────────
+        "youtube_url":          None,
+        "full_video_url":       None,
+        "shorts_urls":          [],   # legacy flat list kept for compat
+        # ── segment tracking ──────────────────────────────────────────────────
+        "segments": [],
+        # Each entry: {index, start_scene, end_scene, duration, video_path,
+        #              youtube_url, scheduled_time, status}
+        # ── shorts tracking ───────────────────────────────────────────────────
+        "shorts": [],
+        # Each entry: {path, youtube_url, tiktok_url}
+        # ── timestamps ────────────────────────────────────────────────────────
+        "upload_started_at":    None,
+        "upload_completed_at":  None,
+        "created_at":           datetime.now().isoformat(),
+        "updated_at":           datetime.now().isoformat(),
     }
     return save_session(session)
 
@@ -171,19 +204,21 @@ def print_dashboard(manhwa_queue):
             continue
 
         print(f"\n  {title}")
-        print(f"  {'Ch':<6} {'State':<12} {'Scenes':<8} {'Run ID':<10} {'Video'}")
-        print(f"  {'-'*56}")
+        print(f"  {'Ch':<6} {'State':<12} {'Scenes':<8} {'Segs':<6} {'Run ID':<10} {'Video'}")
+        print(f"  {'-'*60}")
 
         for s in sessions:
             ch      = s.get("chapter", "?")
             state   = s.get("state", "?")
             icon    = STATE_ICONS.get(state, "❓")
             scenes  = s.get("scenes", 0)
+            segs    = len(s.get("segments", []))
             run_id  = s.get("run_id", "")[:8]
             video   = "✅" if s.get("video_path") and os.path.exists(s.get("video_path","")) else "—"
             yt      = "📤" if s.get("youtube_url") else ""
+            segs_str = f"{segs}seg" if segs else "—"
 
-            print(f"  Ch.{ch:<4} {icon} {state:<10} {scenes:<8} {run_id:<10} {video} {yt}")
+            print(f"  Ch.{ch:<4} {icon} {state:<10} {scenes:<8} {segs_str:<6} {run_id:<10} {video} {yt}")
 
     print("\n" + "═" * 64 + "\n")
 
