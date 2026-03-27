@@ -1,139 +1,159 @@
-import os, re, sys, json, argparse, subprocess, glob
+import os, re, sys, json, argparse, glob
+import numpy as np
+from PIL import Image
+from moviepy.editor import (
+    ImageClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip
+)
 
 CANVAS_W = 1920
 CANVAS_H = 1080
-FPS = 30
+FPS      = 24   # lower than 30 — faster encode, same quality for slideshow
 
-def get_dimensions(path):
-    r = subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=p=0",path],capture_output=True,text=True)
-    try:
-        w,h = r.stdout.strip().split(","); return int(w),int(h)
-    except: return None,None
-
-def get_audio_duration(path):
-    r = subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",path],capture_output=True,text=True)
-    try: return float(r.stdout.strip())
-    except: return 5.0
 
 def is_story_panel(path):
-    # Only reject tiny files (thumbnails/spacers) and sub-thumbnail images.
-    # Colour/stddev checks were removed — manhwa panels are black-on-white
-    # and routinely exceed 80% black+white pixels, causing false rejections.
-    if os.path.getsize(path)/1024 < 30: return False
+    if os.path.getsize(path) / 1024 < 30:
+        return False
     try:
-        from PIL import Image
         with Image.open(path) as img:
             w, h = img.size
-            if w < 150 or h < 150: return False
-    except: pass
+            if w < 150 or h < 150:
+                return False
+    except Exception:
+        pass
     return True
 
-def build_scene(panel_path, audio_path, output_path, narration=""):
-    w, h = get_dimensions(panel_path)
-    duration = get_audio_duration(audio_path)
-    aspect = (w/h) if w and h else 1.0
-    timeout = int(duration * 6 + 120)
 
-    if aspect < 0.75:
-        # Portrait panel — scale to fit within canvas, pad with black bars.
-        # Simple contain-fit: always works regardless of ffmpeg version.
-        vf = (
-            f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,"
-            f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2:black,"
-            f"setsar=1"
-        )
-    elif aspect > 1.5:
-        scale_w = int(w * CANVAS_H / h)
-        x_off = max(0,(scale_w-CANVAS_W)//2)
-        vf = f"scale={scale_w}:{CANVAS_H}:flags=bilinear,crop={CANVAS_W}:{CANVAS_H}:{x_off}:0,setsar=1"
-    else:
-        if aspect > CANVAS_W/CANVAS_H:
-            vf = f"scale={CANVAS_W}:-2:flags=bilinear,crop={CANVAS_W}:{CANVAS_H}:0:(ih-{CANVAS_H})/2,setsar=1"
-        else:
-            vf = f"scale=-2:{CANVAS_H}:flags=bilinear,crop={CANVAS_W}:{CANVAS_H}:(iw-{CANVAS_W})/2:0,setsar=1"
+def scale_and_pad(image_path, width=CANVAS_W, height=CANVAS_H):
+    """
+    Scale image to fit within (width x height) maintaining aspect ratio,
+    centre on a black background. Returns a numpy uint8 array (H, W, 3).
+    """
+    with Image.open(image_path).convert("RGB") as img:
+        img.thumbnail((width, height), Image.LANCZOS)
+        canvas = Image.new("RGB", (width, height), (0, 0, 0))
+        x = (width  - img.width)  // 2
+        y = (height - img.height) // 2
+        canvas.paste(img, (x, y))
+        return np.array(canvas)
 
-    if narration:
-        words=narration.split(); chunks=[]; chunk=[]
-        for word in words:
-            chunk.append(word)
-            if len(chunk)>=6 or word.endswith(('.','!','?')):
-                chunks.append(" ".join(chunk)); chunk=[]
-        if chunk: chunks.append(" ".join(chunk))
-        secs_per = duration/max(len(chunks),1)
-        font="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        for i,text in enumerate(chunks):
-            safe=text.replace("'","").replace(":","\\:").replace(",","\\,").replace("[","").replace("]","").replace("%","")
-            vf+=f",drawtext=fontfile={font}:text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=(w-text_w)/2:y=h-th-40:enable='between(t,{i*secs_per:.2f},{(i+1)*secs_per:.2f})'"
 
-    cmd=["ffmpeg","-y","-loglevel","error",
-         "-threads","2",
-         "-loop","1","-i",panel_path,
-         "-i",audio_path,
-         "-vf",vf,
-         "-map","0:v","-map","1:a",
-         "-c:v","libx264","-preset","ultrafast","-crf","28",
-         "-c:a","aac","-b:a","128k",
-         "-t",str(duration),
-         "-pix_fmt","yuv420p","-r",str(FPS),
-         "-shortest",output_path]
-    print(f"    vf: {vf[:100]}...")
-    r=subprocess.run(cmd,capture_output=True,text=True,timeout=timeout)
-    if r.returncode!=0: print(f"  ffmpeg error: {r.stderr[-300:]}"); return None
-    return output_path
+def build_scene(panel_path, audio_path, narration=""):
+    """
+    Build a MoviePy clip for one scene:
+      - scale_and_pad the panel onto a 1920x1080 black canvas
+      - set duration to match audio length
+      - attach AudioFileClip
+    Returns a VideoClip with audio, or None on failure.
+    """
+    try:
+        audio    = AudioFileClip(audio_path)
+        duration = audio.duration
+        frame    = scale_and_pad(panel_path)
+        clip     = ImageClip(frame, duration=duration).set_fps(FPS)
+        clip     = clip.set_audio(audio)
+        return clip
+    except Exception as e:
+        print(f"    build_scene error: {e}")
+        return None
 
-def concat_scenes(scene_paths, music_path, output_path):
-    list_path="/tmp/concat_list.txt"
-    with open(list_path,"w") as f:
-        for p in scene_paths: f.write(f"file '{p}'\n")
-    combined="/tmp/combined.mp4"
-    r=subprocess.run(["ffmpeg","-y","-loglevel","error","-f","concat","-safe","0","-i",list_path,"-c","copy",combined],capture_output=True,text=True,timeout=600)
-    if r.returncode!=0: print(f"Concat error: {r.stderr[-200:]}"); return None
-    if music_path and os.path.exists(music_path):
-        r=subprocess.run(["ffmpeg","-y","-loglevel","error","-i",combined,"-stream_loop","-1","-i",music_path,"-filter_complex","[0:a]volume=1.0[n];[1:a]volume=0.10[m];[n][m]amix=inputs=2:duration=first[aout]","-map","0:v","-map","[aout]","-c:v","copy","-c:a","aac","-b:a","128k","-shortest",output_path],capture_output=True,text=True,timeout=600)
-        if r.returncode==0: return output_path
-    os.rename(combined,output_path); return output_path
 
 def main():
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--run_id",required=True)
-    parser.add_argument("--manhwa",required=True)
-    parser.add_argument("--chapter",required=True)
-    args=parser.parse_args()
-    assets_dir="render_assets"; output_dir="output"
-    os.makedirs(output_dir,exist_ok=True)
-    scenes_dir=os.path.join(output_dir,"scenes"); os.makedirs(scenes_dir,exist_ok=True)
-    manhwa_safe=re.sub(r"[^a-zA-Z0-9_]","_",args.manhwa)
-    ch=int(args.chapter)
-    panel_dir=os.path.join(assets_dir,"panels",manhwa_safe,f"ch{ch:03d}")
-    if not os.path.isdir(panel_dir): print(f"Panel dir not found: {panel_dir}"); sys.exit(1)
-    panels=sorted([os.path.join(panel_dir,f) for f in os.listdir(panel_dir) if f.lower().endswith((".jpg",".jpeg",".png",".webp"))])
-    panels=[p for p in panels if is_story_panel(p)]
-    print(f"Found {len(panels)} story panels")
-    audio_dir=os.path.join(assets_dir,"audio")
-    audio_files=sorted([os.path.join(audio_dir,f) for f in os.listdir(audio_dir) if f.endswith(".wav") and os.path.getsize(os.path.join(audio_dir,f))>10000])
-    print(f"Found {len(audio_files)} audio files")
-    if not audio_files: print("No audio files"); sys.exit(1)
-    narration_file=os.path.join(assets_dir,"narrations.json")
-    narrations=json.load(open(narration_file)) if os.path.exists(narration_file) else {}
-    scene_videos=[]
-    for i,audio_path in enumerate(audio_files):
-        panel_path=panels[i%len(panels)] if panels else None
-        if not panel_path: continue
-        narration=narrations.get(str(i),"")
-        scene_out=os.path.join(scenes_dir,f"scene_{i:02d}.mp4")
-        print(f"  Scene {i+1}/{len(audio_files)}: {os.path.basename(panel_path)} ({get_audio_duration(audio_path):.0f}s)...")
-        result=build_scene(panel_path,audio_path,scene_out,narration)
-        if result: scene_videos.append(result); print("    OK")
-        else: print("    FAILED — skipping")
-    if not scene_videos: print("No scenes rendered"); sys.exit(1)
-    music_files=glob.glob(os.path.join(assets_dir,"music","*.mp3"))
-    music_path=music_files[0] if music_files else None
-    final_path=os.path.join(output_dir,f"{args.run_id}_final.mp4")
-    print(f"Concatenating {len(scene_videos)} scenes...")
-    result=concat_scenes(scene_videos,music_path,final_path)
-    if result:
-        mb=os.path.getsize(result)/(1024*1024)
-        print(f"Done: {result} ({mb:.1f}MB)")
-    else: print("Render failed"); sys.exit(1)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run_id",  required=True)
+    parser.add_argument("--manhwa",  required=True)
+    parser.add_argument("--chapter", required=True)
+    args = parser.parse_args()
 
-if __name__=="__main__": main()
+    assets_dir = "render_assets"
+    output_dir = "output"
+    os.makedirs(output_dir, exist_ok=True)
+
+    manhwa_safe = re.sub(r"[^a-zA-Z0-9_]", "_", args.manhwa)
+    ch          = int(args.chapter)
+    panel_dir   = os.path.join(assets_dir, "panels", manhwa_safe, f"ch{ch:03d}")
+
+    if not os.path.isdir(panel_dir):
+        print(f"Panel dir not found: {panel_dir}")
+        sys.exit(1)
+
+    panels = sorted([
+        os.path.join(panel_dir, f)
+        for f in os.listdir(panel_dir)
+        if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+    ])
+    panels = [p for p in panels if is_story_panel(p)]
+    print(f"Found {len(panels)} story panels")
+
+    audio_dir  = os.path.join(assets_dir, "audio")
+    audio_files = sorted([
+        os.path.join(audio_dir, f)
+        for f in os.listdir(audio_dir)
+        if f.endswith(".wav") and os.path.getsize(os.path.join(audio_dir, f)) > 10000
+    ])
+    print(f"Found {len(audio_files)} audio files")
+    if not audio_files:
+        print("No audio files")
+        sys.exit(1)
+
+    narration_file = os.path.join(assets_dir, "narrations.json")
+    narrations     = json.load(open(narration_file)) if os.path.exists(narration_file) else {}
+
+    # Build scene clips
+    clips = []
+    for i, audio_path in enumerate(audio_files):
+        panel_path = panels[i % len(panels)] if panels else None
+        if not panel_path:
+            continue
+        narration = narrations.get(str(i), "")
+        print(f"  Scene {i+1}/{len(audio_files)}: {os.path.basename(panel_path)}...")
+        clip = build_scene(panel_path, audio_path, narration)
+        if clip:
+            clips.append(clip)
+            print("    OK")
+        else:
+            print("    FAILED — skipping")
+
+    if not clips:
+        print("No scenes rendered")
+        sys.exit(1)
+
+    # Concatenate
+    print(f"Concatenating {len(clips)} scenes...")
+    final_clip = concatenate_videoclips(clips, method="compose")
+
+    # Mix in background music at 10% volume
+    music_files = glob.glob(os.path.join(assets_dir, "music", "*.mp3"))
+    if music_files:
+        try:
+            music = AudioFileClip(music_files[0]).volumex(0.10)
+            # Loop music to match video length
+            if music.duration < final_clip.duration:
+                loops  = int(final_clip.duration / music.duration) + 1
+                import itertools
+                from moviepy.editor import concatenate_audioclips
+                music  = concatenate_audioclips([music] * loops)
+            music      = music.subclip(0, final_clip.duration)
+            mixed      = CompositeAudioClip([final_clip.audio, music])
+            final_clip = final_clip.set_audio(mixed)
+            print(f"Music mixed: {os.path.basename(music_files[0])}")
+        except Exception as e:
+            print(f"Music mix failed ({e}) — continuing without music")
+
+    final_path = os.path.join(output_dir, f"{args.run_id}_final.mp4")
+    print(f"Writing {final_path}...")
+    final_clip.write_videofile(
+        final_path,
+        fps=FPS,
+        codec="libx264",
+        audio_codec="aac",
+        preset="ultrafast",
+        ffmpeg_params=["-crf", "28"],
+        logger=None,
+    )
+
+    mb = os.path.getsize(final_path) / (1024 * 1024)
+    print(f"Done: {final_path} ({mb:.1f} MB)")
+
+
+if __name__ == "__main__":
+    main()

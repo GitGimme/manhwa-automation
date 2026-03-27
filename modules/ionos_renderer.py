@@ -221,7 +221,7 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         _run(client, "which ffmpeg || apt-get install -y ffmpeg -qq", timeout=120)
 
         # Ensure Pillow is available
-        _run(client, "pip3 install pillow --break-system-packages -q", timeout=120)
+        _run(client, "pip3 install moviepy pillow --break-system-packages -q", timeout=180)
 
         # 6. Debug: show what landed on the VPS
         print(f"[IONOS] Checking VPS directory structure...")
