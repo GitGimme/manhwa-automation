@@ -74,6 +74,7 @@ def _connect():
 def _run(client, cmd, timeout=600):
     """
     Run a shell command over SSH.
+    Always prints stdout+stderr on non-zero exit so failures are visible.
     Raises RuntimeError if the exit status is non-zero.
     Returns (stdout, stderr) strings.
     """
@@ -82,7 +83,11 @@ def _run(client, cmd, timeout=600):
     out = stdout.read().decode(errors="replace").strip()
     err = stderr.read().decode(errors="replace").strip()
     if exit_status != 0:
-        raise RuntimeError(f"Remote command failed (exit {exit_status}): {err}")
+        if out:
+            print(f"[IONOS] stdout: {out[-800:]}")
+        if err:
+            print(f"[IONOS] stderr: {err[-800:]}")
+        raise RuntimeError(f"Remote command failed (exit {exit_status})")
     return out, err
 
 
@@ -218,7 +223,16 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         # Ensure Pillow is available
         _run(client, "pip3 install pillow --break-system-packages -q", timeout=120)
 
-        # 6. Run render.py on VPS
+        # 6. Debug: show what landed on the VPS
+        print(f"[IONOS] Checking VPS directory structure...")
+        ls_out, _ = _run(
+            client,
+            f"ls -la {remote_work}/render_assets/ && "
+            f"ls -la {remote_work}/render_assets/panels/ 2>/dev/null || echo 'no panels dir'",
+        )
+        print(f"[IONOS] {ls_out}")
+
+        # 7. Run render.py on VPS
         # render.py only takes --run_id, --manhwa, --chapter; reads from
         # render_assets/ and writes output to output/{run_id}_final.mp4
         print(f"[IONOS] Running render.py on VPS...")
@@ -235,7 +249,7 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         # render.py writes to output/{run_id}_final.mp4 inside the work dir
         remote_output = f"{remote_work}/output/{run_id}_final.mp4"
 
-        # 7. Verify output exists
+        # 8. Verify output exists
         out, _ = _run(client, f"test -f {remote_output} && stat -c '%s' {remote_output}")
         size_bytes = int(out.strip()) if out.strip().isdigit() else 0
         if size_bytes < 1024 * 1024:
