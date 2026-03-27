@@ -180,7 +180,6 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
     remote_zip    = f"/tmp/{run_id}_assets.zip"
     remote_render = f"/tmp/{run_id}_render.py"
     remote_work   = f"/tmp/{run_id}_work"
-    remote_output = f"/tmp/{run_id}_output.mp4"
     local_output  = os.path.join(OUTPUT_DIR, f"{run_id}_final.mp4")
 
     client = None
@@ -207,9 +206,11 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         except Exception:
             pass
 
-        # 5. Unzip on VPS
+        # 5. Unzip on VPS into render_assets/ (where render.py expects them)
         print(f"[IONOS] Extracting assets on VPS...")
-        _run(client, f"mkdir -p {remote_work} && unzip -q {remote_zip} -d {remote_work}")
+        _run(client,
+             f"mkdir -p {remote_work}/render_assets && "
+             f"unzip -q {remote_zip} -d {remote_work}/render_assets")
 
         # Ensure ffmpeg is available
         _run(client, "which ffmpeg || apt-get install -y ffmpeg -qq", timeout=120)
@@ -218,22 +219,21 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         _run(client, "pip3 install pillow --break-system-packages -q", timeout=120)
 
         # 6. Run render.py on VPS
+        # render.py only takes --run_id, --manhwa, --chapter; reads from
+        # render_assets/ and writes output to output/{run_id}_final.mp4
         print(f"[IONOS] Running render.py on VPS...")
-        manhwa_safe = re.sub(r"[^a-zA-Z0-9_]", "_", manhwa["title"])
-        ch          = int(chapter_number)
+        ch  = int(chapter_number)
         cmd = (
             f"cd {remote_work} && "
             f"python3 {remote_render} "
             f"--run_id {run_id} "
             f"--manhwa '{manhwa['title']}' "
-            f"--chapter {ch} "
-            f"--panels panels/{manhwa_safe}/ch{ch:03d} "
-            f"--audio audio "
-            f"--music music "
-            f"--narrations narrations.json "
-            f"--output {remote_output}"
+            f"--chapter {ch}"
         )
         _run(client, cmd, timeout=7200)
+
+        # render.py writes to output/{run_id}_final.mp4 inside the work dir
+        remote_output = f"{remote_work}/output/{run_id}_final.mp4"
 
         # 7. Verify output exists
         out, _ = _run(client, f"test -f {remote_output} && stat -c '%s' {remote_output}")
@@ -253,7 +253,7 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         # 9. Clean up VPS
         print(f"[IONOS] Cleaning up VPS /tmp/...", end=" ", flush=True)
         _run(client,
-             f"rm -rf {remote_work} {remote_zip} {remote_render} {remote_output}",
+             f"rm -rf {remote_work} {remote_zip} {remote_render}",
              timeout=30)
         print("OK")
 
@@ -266,7 +266,7 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         if client:
             try:
                 client.exec_command(
-                    f"rm -rf {remote_work} {remote_zip} {remote_render} {remote_output}"
+                    f"rm -rf {remote_work} {remote_zip} {remote_render}"
                 )
             except Exception:
                 pass
