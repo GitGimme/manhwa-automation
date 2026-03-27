@@ -35,14 +35,11 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
     timeout = int(duration * 6 + 120)
 
     if aspect < 0.75:
-        # Portrait panel — scale to canvas width, then zoompan scrolls top→bottom.
-        # zoompan handles the dynamic y expression natively without escaped commas.
-        frames = max(1, int(duration * FPS))
+        # Portrait panel — scale to fit within canvas, pad with black bars.
+        # Simple contain-fit: always works regardless of ffmpeg version.
         vf = (
-            f"scale={CANVAS_W}:-2:flags=bilinear,"
-            f"zoompan=z=1:x=0:y='if(between(t,0,{duration}),"
-            f"(ih-{CANVAS_H})*t/{duration},0)'"
-            f":d={frames}:s={CANVAS_W}x{CANVAS_H}:fps={FPS},"
+            f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,"
+            f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2:black,"
             f"setsar=1"
         )
     elif aspect > 1.5:
