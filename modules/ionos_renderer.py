@@ -215,7 +215,7 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         _run(client, "which ffmpeg || apt-get install -y ffmpeg -qq", timeout=120)
 
         # Ensure Pillow is available
-        _run(client, "pip3 install Pillow -q", timeout=120)
+        _run(client, "pip3 install pillow --break-system-packages -q", timeout=120)
 
         # 6. Run render.py on VPS
         print(f"[IONOS] Running render.py on VPS...")
