@@ -35,13 +35,16 @@ def build_scene(panel_path, audio_path, output_path, narration=""):
     timeout = int(duration * 6 + 120)
 
     if aspect < 0.75:
-        # Portrait panel — scale width to canvas, then crop sections
-        # Strategy: scale to canvas width, take top crop + bottom crop
-        # then crossfade between them. Much faster than encoding full height.
-        scale_h = min(int(h * CANVAS_W / w), CANVAS_H * 3)  # cap at 3x canvas height
-        scroll = max(0, scale_h - CANVAS_H)
-        # Use ffmpeg expr without quotes — use backslash escape for comma
-        vf = f"scale={CANVAS_W}:{scale_h}:flags=bilinear,pad={CANVAS_W}:{scale_h}:0:0:black,crop={CANVAS_W}:{CANVAS_H}:0:min({scroll}*t/{duration}\\,{scroll}),setsar=1"
+        # Portrait panel — scale to canvas width, then zoompan scrolls top→bottom.
+        # zoompan handles the dynamic y expression natively without escaped commas.
+        frames = max(1, int(duration * FPS))
+        vf = (
+            f"scale={CANVAS_W}:-2:flags=bilinear,"
+            f"zoompan=z=1:x=0:y='if(between(t,0,{duration}),"
+            f"(ih-{CANVAS_H})*t/{duration},0)'"
+            f":d={frames}:s={CANVAS_W}x{CANVAS_H}:fps={FPS},"
+            f"setsar=1"
+        )
     elif aspect > 1.5:
         scale_w = int(w * CANVAS_H / h)
         x_off = max(0,(scale_w-CANVAS_W)//2)
