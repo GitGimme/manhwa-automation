@@ -26,6 +26,7 @@ pywin32                     # Windows COM for pyttsx3 threading (Windows only)
 
 # ── HTTP / Networking ─────────────────────────────────────────
 requests                    # MangaDex API, Freesound, general HTTP
+paramiko                    # SSH/SCP for IONOS VPS renderer
 
 # ── Spreadsheet ───────────────────────────────────────────────
 openpyxl                    # manhwa_log.xlsx logging

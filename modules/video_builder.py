@@ -33,6 +33,7 @@ MUSIC_VOLUME = 0.12
 # USE_MODAL=true        render on Modal cloud instead of locally
 # ENCODE_PRESET=ultrafast  fastest local encoding
 FAST_MODE       = os.getenv("FAST_MODE",       "false").lower() == "true"
+USE_IONOS       = os.getenv("USE_IONOS",        "false").lower() == "true"
 USE_MODAL       = os.getenv("USE_MODAL",        "false").lower() == "true"
 USE_SHOTSTACK   = os.getenv("USE_SHOTSTACK",    "false").lower() == "true"
 USE_GITHUB      = os.getenv("USE_GITHUB",       "false").lower() == "true"
@@ -505,9 +506,44 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
     """
     print(f"[VideoBuilder] Building video for {manhwa['title']} Chapter {chapter_number}...")
 
-    # ── Railway render (primary) ──────────────────────────────────────────────
+    # ── IONOS VPS render (primary) ────────────────────────────────────────────
+    if USE_IONOS:
+        print("[VideoBuilder] Renderer 1/4: IONOS VPS (primary)...")
+        try:
+            from modules.ionos_renderer import render_with_ionos
+            result = render_with_ionos(
+                scenes, image_paths, audio_paths, music_path,
+                run_id, manhwa, chapter_number
+            )
+            video_path = result[0] if isinstance(result, tuple) else result
+            if video_path and os.path.exists(video_path):
+                print(f"[VideoBuilder] IONOS succeeded: {os.path.basename(video_path)}")
+                return video_path
+            print("[VideoBuilder] IONOS returned no video — trying Colab")
+        except Exception as e:
+            print(f"[VideoBuilder] IONOS error: {e} — trying Colab")
+
+    # ── Colab render (fallback 1) ─────────────────────────────────────────────
+    _colab_folder = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
+    if _colab_folder:
+        print("[VideoBuilder] Renderer 2/4: Colab (fallback)...")
+        try:
+            from modules.colab_renderer import render_with_colab
+            result = render_with_colab(
+                scenes, image_paths, audio_paths, music_path,
+                run_id, manhwa, chapter_number
+            )
+            video_path = result[0] if isinstance(result, tuple) else result
+            if video_path and os.path.exists(video_path):
+                print(f"[VideoBuilder] Colab succeeded: {os.path.basename(video_path)}")
+                return video_path
+            print("[VideoBuilder] Colab returned no video — trying GitHub Actions")
+        except Exception as e:
+            print(f"[VideoBuilder] Colab error: {e} — trying GitHub Actions")
+
+    # ── Railway render (fallback 2) ───────────────────────────────────────────
     if USE_RAILWAY:
-        print("[VideoBuilder] Renderer 1/3: Railway (primary)...")
+        print("[VideoBuilder] Renderer 3/4: Railway (fallback)...")
         try:
             from modules.railway_renderer import render_with_railway
             result = render_with_railway(
@@ -522,9 +558,9 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
         except Exception as e:
             print(f"[VideoBuilder] Railway error: {e} — trying GitHub Actions")
 
-    # ── GitHub Actions render (fallback) ──────────────────────────────────────
+    # ── GitHub Actions render (fallback 3) ────────────────────────────────────
     if USE_GITHUB:
-        print("[VideoBuilder] Renderer 2/3: GitHub Actions (fallback)...")
+        print("[VideoBuilder] Renderer 4/4: GitHub Actions (fallback)...")
         try:
             from modules.github_renderer import render_with_github_actions
             result = render_with_github_actions(
@@ -577,7 +613,7 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
             print(f"[VideoBuilder] Modal failed: {e} — falling back to local render")
 
     # ── Local render (last resort) ────────────────────────────────────────────
-    print("[VideoBuilder] Renderer 3/3: local ffmpeg (last resort)...")
+    print("[VideoBuilder] Local ffmpeg (last resort)...")
     all_clips = []
 
     # Disclaimer card first

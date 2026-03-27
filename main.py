@@ -339,273 +339,154 @@ def run_chapter(manhwa, chapter):
         if music_path:
             update_session(title, chapter, music_path=music_path)
 
-    # ── STEP 5: Video ─────────────────────────────────────────────────────────
-    renderer_label = "Railway → GitHub Actions" if USE_RAILWAY else "GitHub Actions"
-    step(5, f"Rendering video ({renderer_label})")
+    # ── STEP 5: Render + upload segments one at a time ────────────────────────
+    USE_IONOS = os.getenv("USE_IONOS", "false").lower() == "true"
+    step(5, "Rendering and uploading 15-min segments (one at a time)")
 
-    video_path      = session.get("full_video_path") or session.get("video_path")
-    render_segments = []
+    # Align lists
+    n = min(len(panels), len(audio_paths), len(scenes))
+    panels_n      = panels[:n]
+    audio_paths_n = audio_paths[:n]
+    scenes_n      = scenes[:n]
 
-    if session_at_or_past(session, "video") and is_valid_video(video_path):
-        print(f"  Video already rendered: {os.path.basename(video_path)}")
-        # Reconstruct render_segments from session data for use in Steps 7/8
-        seg_data  = session.get("segments", [])
-        all_audio = get_chapter_audio_files(title, chapter)
-        for seg in seg_data:
-            si         = seg.get("start_scene", 0)
-            ei         = seg.get("end_scene", si)
-            render_segments.append({
-                "index":         seg.get("index", 0),
-                "video_path":    seg.get("video_path"),
-                "duration":      seg.get("duration", 0.0),
-                "scenes":        scenes[si:ei+1]    if scenes    else [],
-                "audio_paths":   all_audio[si:ei+1] if all_audio else [],
-                "scene_indices": list(range(si, ei + 1)),
-                "status":        seg.get("status", "done"),
-            })
-    else:
-        # Align lists to shortest common length
-        n = min(len(panels), len(audio_paths), len(scenes))
-        panels_n      = panels[:n]
-        audio_paths_n = audio_paths[:n]
-        scenes_n      = scenes[:n]
+    # Story filter
+    from modules.story_filter import is_story_panel as _is_story
+    image_paths_f, audio_paths_f, scenes_f = [], [], []
+    story_skipped = []
+    for i, (img, aud, sc) in enumerate(zip(panels_n, audio_paths_n, scenes_n)):
+        ok, reason = _is_story(img, panel_index=i)
+        if ok:
+            image_paths_f.append(img)
+            audio_paths_f.append(aud)
+            scenes_f.append(sc)
+        else:
+            story_skipped.append((os.path.basename(img), reason))
+    if story_skipped:
+        print(f"  Story filter: skipped {len(story_skipped)} non-story panel(s)")
+    print(f"  {len(image_paths_f)} story panels ready for rendering")
 
-        # Apply story filter as aligned (panel, scene, audio) triples
-        from modules.story_filter import is_story_panel as _is_story
-        image_paths, audio_paths, scenes = [], [], []
-        story_skipped = []
-        for i, (img, aud, sc) in enumerate(zip(panels_n, audio_paths_n, scenes_n)):
-            ok, reason = _is_story(img, panel_index=i)
-            if ok:
-                image_paths.append(img)
-                audio_paths.append(aud)
-                scenes.append(sc)
-            else:
-                story_skipped.append((os.path.basename(img), reason))
-        if story_skipped:
-            print(f"  Story filter: skipped {len(story_skipped)} non-story panel(s):")
-            for name, reason in story_skipped:
-                print(f"    {name} — {reason}")
-        print(f"  Sending {len(image_paths)} story panels + audio to renderer")
+    # Split into ≤15-min segments
+    raw_segments = split_scenes_into_segments(scenes_f, image_paths_f, audio_paths_f)
+    total_segs   = len(raw_segments)
+    print(f"  {total_segs} segment(s) to render")
 
-        render_kwargs = dict(
-            scenes=scenes,
-            image_paths=image_paths,
-            audio_paths=audio_paths,
-            music_path=music_path,
-            run_id=run_id,
-            manhwa=manhwa,
-            chapter_number=chapter,
-        )
-
-        full_video_path, render_segments = None, []
-
-        # ── Stage assets to Google Drive for Colab ────────────────────────────
-        if USE_COLAB:
-            try:
-                from modules.colab_renderer import render_with_colab
-                render_with_colab(**render_kwargs)
-            except Exception as e:
-                print(f"  [Colab] Staging error: {e} — continuing")
-
-        # ── Try Railway first ────────────────────────────────────────────────
-        if USE_RAILWAY:
-            print("  [Renderer 1/2] Railway (primary)...")
-            try:
-                from modules.railway_renderer import render_with_railway
-                full_video_path, render_segments = render_with_railway(**render_kwargs)
-                if full_video_path and is_valid_video(full_video_path):
-                    print(f"  [Renderer 1/2] Railway succeeded")
-                else:
-                    print(f"  [Renderer 1/2] Railway returned no valid video — "
-                          f"falling back to GitHub Actions")
-                    full_video_path, render_segments = None, []
-            except Exception as e:
-                print(f"  [Renderer 1/2] Railway error: {e} — "
-                      f"falling back to GitHub Actions")
-                full_video_path, render_segments = None, []
-
-        # ── Fall back to GitHub Actions ──────────────────────────────────────
-        if not full_video_path:
-            label = "[Renderer 2/2]" if USE_RAILWAY else "[Renderer]"
-            print(f"  {label} GitHub Actions...")
-            full_video_path, render_segments = render_with_github_actions(
-                **render_kwargs
-            )
-
-        video_path = full_video_path
-
-        if not video_path or not is_valid_video(video_path):
-            print(f"  Video render failed")
-            return False
-
-        # Build compact segment data for session
-        seg_data = []
-        for seg in render_segments:
-            si_list = seg.get("scene_indices", [])
-            si      = si_list[0]  if si_list else 0
-            ei      = si_list[-1] if si_list else 0
-            seg_data.append({
-                "index":          seg["index"],
-                "start_scene":    si,
-                "end_scene":      ei,
+    # Load or init persisted segment data
+    seg_data = session.get("segments") or []
+    if len(seg_data) != total_segs:
+        seg_data = [
+            {
+                "index":          i,
+                "start_scene":    seg["scene_indices"][0] if seg["scene_indices"] else 0,
+                "end_scene":      seg["scene_indices"][-1] if seg["scene_indices"] else 0,
                 "duration":       seg["duration"],
-                "video_path":     seg.get("video_path"),
-                "status":         seg.get("status", "done"),
+                "video_path":     None,
+                "status":         "pending",
                 "youtube_url":    None,
                 "scheduled_time": None,
-            })
+            }
+            for i, seg in enumerate(raw_segments)
+        ]
+        update_session(title, chapter, segments=seg_data)
 
-        update_session(title, chapter,
-                       video_path=video_path,
-                       full_video_path=video_path,
-                       segments=seg_data)
-        session = advance_state(title, chapter, "video")
+    # Schedule slots for all segments (private scheduled upload)
+    slots = get_next_schedule_slots(total_segs)
 
-        mb = os.path.getsize(video_path) / (1024*1024)
-        print(f"  Video ready: {mb:.1f} MB | {mins}m {secs}s | "
-              f"{len(render_segments)} segment(s)")
+    # Accumulators for shorts uploaded across all segments
+    shorts_data    = session.get("shorts", [])
+    existing_paths = {s.get("path") for s in shorts_data if s.get("path")}
+    total_shorts   = len(existing_paths)
+    out_dir        = chapter_output_dir(title, chapter)
+    new_shorts     = []
 
-    # ── STEP 6: Thumbnail ─────────────────────────────────────────────────────
-    step(6, "Generating thumbnail")
-    thumb_path = session.get("thumbnail_path")
+    render_segments = []   # populated below for concatenation
 
-    if thumb_path and os.path.exists(thumb_path):
-        print(f"  Thumbnail exists")
-    else:
-        try:
-            from test_thumbnail import generate_thumbnail
-            ch_range   = f"Ch.{chapter}"
-            thumb_path = generate_thumbnail(panels, scenes, title, ch_range, run_id)
-            if thumb_path:
-                update_session(title, chapter, thumbnail_path=thumb_path)
-                print(f"  Thumbnail: {os.path.basename(thumb_path)}")
-        except Exception as e:
-            print(f"  Thumbnail failed: {e} — skipping")
+    for seg_idx, seg in enumerate(raw_segments):
+        sd = seg_data[seg_idx]
+        seg_run_id = f"{run_id}_s{seg_idx:02d}"
 
-    # Reload session for latest segments data
-    session  = get_or_create_session(title, chapter)
-    seg_data = session.get("segments", [])
+        # ── 5a: Render this segment ──────────────────────────────────────────
+        seg_video = sd.get("video_path")
+        if seg_video and is_valid_video(seg_video):
+            print(f"\n  Segment {seg_idx+1}/{total_segs}: already rendered — "
+                  f"{os.path.basename(seg_video)}")
+        else:
+            print(f"\n  Segment {seg_idx+1}/{total_segs}: rendering "
+                  f"({seg['duration']/60:.1f} min, "
+                  f"{len(seg['scenes'])} scenes)...")
 
-    # ── STEP 7: Upload to YouTube ─────────────────────────────────────────────
-    step(7, "Uploading to YouTube")
-
-    full_url = session.get("full_video_url")
-    already_uploaded_all = (
-        full_url and
-        all(s.get("youtube_url") for s in seg_data if s.get("status") == "done")
-    )
-
-    if already_uploaded_all:
-        print(f"  Already fully uploaded: {full_url}")
-    else:
-        update_session(title, chapter, upload_started_at=datetime.now().isoformat())
-
-        # ── Step A: upload each segment as scheduled private ──────────────────
-        done_segs  = [seg for seg in render_segments if seg["status"] == "done"]
-        total_segs = len(done_segs)
-        slots      = get_next_schedule_slots(total_segs)
-        slot_idx   = 0
-
-        for i, seg in enumerate(render_segments):
-            if seg["status"] != "done" or not seg.get("video_path"):
-                continue
-
-            # Find matching entry in seg_data
-            sd = next((s for s in seg_data if s.get("index") == seg["index"]), None)
-            if sd and sd.get("youtube_url"):
-                print(f"  Segment {seg['index']+1} already uploaded: {sd['youtube_url']}")
-                slot_idx += 1
-                continue
-
-            slot     = slots[slot_idx] if slot_idx < len(slots) else None
-            narration = (
-                seg["scenes"][0].get("narration", "") if seg["scenes"] else ""
+            from modules.video_builder import build_video
+            seg_video = build_video(
+                scenes=seg["scenes"],
+                image_paths=seg["image_paths"],
+                audio_paths=seg["audio_paths"],
+                music_path=music_path,
+                run_id=seg_run_id,
+                manhwa=manhwa,
+                chapter_number=chapter,
             )
 
+            if not seg_video or not is_valid_video(seg_video):
+                print(f"  Segment {seg_idx+1} render failed — skipping")
+                sd["status"] = "failed"
+                update_session(title, chapter, segments=seg_data)
+                continue
+
+            sd["video_path"] = seg_video
+            sd["status"]     = "done"
+            update_session(title, chapter, segments=seg_data)
+            mb = os.path.getsize(seg_video) / (1024 * 1024)
+            print(f"  Segment {seg_idx+1} rendered: {mb:.1f} MB")
+
+        render_segments.append({
+            "index":         seg_idx,
+            "video_path":    seg_video,
+            "duration":      seg["duration"],
+            "scenes":        seg["scenes"],
+            "audio_paths":   seg["audio_paths"],
+            "scene_indices": seg["scene_indices"],
+            "status":        sd["status"],
+        })
+
+        # ── 5b: Upload this segment to YouTube (scheduled private) ───────────
+        if not sd.get("youtube_url"):
+            slot      = slots[seg_idx] if seg_idx < len(slots) else None
+            narration = seg["scenes"][0].get("narration", "") if seg["scenes"] else ""
             seg_url, seg_vid_id, actual_slot = upload_segment(
-                seg["video_path"], manhwa, chapter,
-                part_num=seg["index"] + 1,
-                total_parts=len(render_segments),
+                seg_video, manhwa, chapter,
+                part_num=seg_idx + 1,
+                total_parts=total_segs,
                 scheduled_time=slot,
                 narration=narration,
             )
-
-            if seg_url and sd:
+            if seg_url:
                 sd["youtube_url"]    = seg_url
                 sd["scheduled_time"] = actual_slot.isoformat() if actual_slot else None
                 update_session(title, chapter, segments=seg_data)
-
-            slot_idx += 1
-
-        # ── Step B: upload full video as immediate public ─────────────────────
-        total_dur_mins = int(
-            sum(s.get("duration", 0) for s in seg_data) / 60
-        )
-        full_url, full_vid_id = upload_full_video(
-            video_path, manhwa, chapter,
-            total_parts=len(render_segments),
-            duration_mins=total_dur_mins,
-            segments_info=seg_data,
-        )
-
-        if full_url:
-            if thumb_path and full_vid_id:
-                set_thumbnail(full_vid_id, thumb_path)
-            update_session(title, chapter,
-                           full_video_url=full_url,
-                           youtube_url=full_url,
-                           upload_completed_at=datetime.now().isoformat())
-            session = advance_state(title, chapter, "uploaded")
-            print(f"  Full video (public): {full_url}")
+                print(f"  Segment {seg_idx+1} uploaded → {seg_url}")
         else:
-            print(f"  Full video upload failed")
+            print(f"  Segment {seg_idx+1} already uploaded → {sd['youtube_url']}")
 
-    # ── STEP 8: Shorts (energy-based clips) ───────────────────────────────────
-    step(8, "Cutting and uploading Shorts + TikTok")
-    session    = get_or_create_session(title, chapter)
-    shorts_data = session.get("shorts", [])
-    existing_paths = {s.get("path") for s in shorts_data if s.get("path")}
-
-    all_done_shorts = shorts_data and all(
-        s.get("youtube_url") for s in shorts_data
-    )
-
-    if all_done_shorts:
-        print(f"  {len(shorts_data)} Shorts already uploaded")
-    elif UPLOAD_SHORTS:
-        out_dir      = chapter_output_dir(title, chapter)
-        new_shorts   = []
-        total_shorts = len(existing_paths)
-
-        for seg in render_segments:
-            if seg["status"] != "done" or not seg.get("video_path"):
-                continue
-            if total_shorts >= MAX_SHORTS:
-                break
-
-            n_clips  = min(SHORTS_PER_SEG, MAX_SHORTS - total_shorts)
-            clips    = cut_energy_clips(
-                seg["video_path"],
-                seg.get("audio_paths", []),
+        # ── 5c: Cut and upload Shorts from this segment ──────────────────────
+        if UPLOAD_SHORTS and total_shorts < MAX_SHORTS:
+            n_clips = min(SHORTS_PER_SEG, MAX_SHORTS - total_shorts)
+            clips   = cut_energy_clips(
+                seg_video,
+                seg["audio_paths"],
                 out_dir, run_id,
-                segment_idx=seg["index"],
+                segment_idx=seg_idx,
                 n_clips=n_clips,
                 clip_duration=CLIP_DURATION,
             )
-
             seg_narration = (
                 seg["scenes"][0].get("narration", "") if seg["scenes"] else ""
             )
-
             for clip_path in clips:
                 if total_shorts >= MAX_SHORTS:
                     break
                 if clip_path in existing_paths:
                     continue
-
                 print(f"  Short {total_shorts+1}/{MAX_SHORTS}...", end=" ", flush=True)
-                short_url, short_vid_id = upload_short_clip(
+                short_url, _ = upload_short_clip(
                     clip_path, manhwa, chapter,
                     narration=seg_narration,
                     short_index=total_shorts + 1,
@@ -628,15 +509,106 @@ def run_chapter(manhwa, chapter):
                     "youtube_url": short_url or None,
                     "tiktok_url":  tiktok_url,
                 })
-                total_shorts += 1
+                total_shorts    += 1
                 existing_paths.add(clip_path)
 
+    # Persist shorts
+    if new_shorts:
         shorts_data.extend(new_shorts)
-        # Keep legacy shorts_urls list in sync
         shorts_urls = [s["youtube_url"] for s in shorts_data if s.get("youtube_url")]
         update_session(title, chapter, shorts=shorts_data, shorts_urls=shorts_urls)
-        print(f"  {len(new_shorts)} new Shorts uploaded "
-              f"({total_shorts} total for this chapter)")
+        print(f"\n  {len(new_shorts)} new Shorts uploaded ({total_shorts} total)")
+
+    # ── STEP 6: Thumbnail ─────────────────────────────────────────────────────
+    step(6, "Generating thumbnail")
+    thumb_path = session.get("thumbnail_path")
+
+    if thumb_path and os.path.exists(thumb_path):
+        print(f"  Thumbnail exists")
+    else:
+        try:
+            from test_thumbnail import generate_thumbnail
+            ch_range   = f"Ch.{chapter}"
+            thumb_path = generate_thumbnail(panels, scenes_f, title, ch_range, run_id)
+            if thumb_path:
+                update_session(title, chapter, thumbnail_path=thumb_path)
+                print(f"  Thumbnail: {os.path.basename(thumb_path)}")
+        except Exception as e:
+            print(f"  Thumbnail failed: {e} — skipping")
+
+    # ── STEP 7: Concatenate segments → upload full video ──────────────────────
+    step(7, "Concatenating segments and uploading full video")
+
+    done_segs  = [rs for rs in render_segments if rs["status"] == "done"]
+    video_path = session.get("full_video_path") or session.get("video_path")
+    full_url   = session.get("full_video_url")
+
+    if full_url:
+        print(f"  Full video already uploaded: {full_url}")
+    elif done_segs:
+        # Concatenate if not already done
+        if not is_valid_video(video_path):
+            seg_videos = [rs["video_path"] for rs in done_segs if rs.get("video_path")]
+            if len(seg_videos) == 1:
+                video_path = seg_videos[0]
+            elif len(seg_videos) > 1:
+                concat_list = os.path.join(out_dir, f"{run_id}_concat.txt")
+                concat_out  = os.path.join(out_dir, f"{run_id}_full.mp4")
+                with open(concat_list, "w") as f:
+                    for sv in seg_videos:
+                        f.write(f"file '{sv}'\n")
+                r = subprocess.run([
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "concat", "-safe", "0",
+                    "-i", concat_list,
+                    "-c", "copy", concat_out,
+                ], capture_output=True, timeout=600)
+                try:
+                    os.unlink(concat_list)
+                except Exception:
+                    pass
+                if r.returncode == 0 and is_valid_video(concat_out):
+                    video_path = concat_out
+                    mb = os.path.getsize(video_path) / (1024 * 1024)
+                    print(f"  Concatenated: {mb:.1f} MB")
+                else:
+                    print(f"  Concat failed — uploading first segment only")
+                    video_path = seg_videos[0]
+
+            update_session(title, chapter,
+                           video_path=video_path,
+                           full_video_path=video_path)
+            session = advance_state(title, chapter, "video")
+
+        # Upload full video
+        total_dur_mins = int(
+            sum(s.get("duration", 0) for s in seg_data) / 60
+        )
+        full_url, full_vid_id = upload_full_video(
+            video_path, manhwa, chapter,
+            total_parts=total_segs,
+            duration_mins=total_dur_mins,
+            segments_info=seg_data,
+        )
+        if full_url:
+            if thumb_path and full_vid_id:
+                set_thumbnail(full_vid_id, thumb_path)
+            update_session(title, chapter,
+                           full_video_url=full_url,
+                           youtube_url=full_url,
+                           upload_completed_at=datetime.now().isoformat())
+            session = advance_state(title, chapter, "uploaded")
+            print(f"  Full video (public): {full_url}")
+        else:
+            print(f"  Full video upload failed")
+    else:
+        print(f"  No segments rendered — skipping full upload")
+
+    # ── STEP 8: Summary of Shorts ─────────────────────────────────────────────
+    step(8, "Shorts summary")
+    session = get_or_create_session(title, chapter)
+    shorts_data = session.get("shorts", [])
+    print(f"  {len(shorts_data)} total Shorts for Ch.{chapter}")
 
     # ── STEP 9: Advance tracker ───────────────────────────────────────────────
     step(9, "Advancing chapter tracker")
