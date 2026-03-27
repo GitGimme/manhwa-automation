@@ -2,158 +2,111 @@
 colab_renderer.py — Google Drive asset staging for Colab rendering
 
 Stages render assets in Google Drive so a Colab notebook can pick them up:
-  1. render.py  — render script from .github/scripts/ (always overwrites)
-  2. job.json   — run metadata: run_id, manhwa, chapter (always overwrites)
-  3. <run_id>_colab.zip — panels, audio, music, narrations
+  1. render.py — render script from .github/scripts/
+  2. job.json — run metadata: run_id, manhwa, chapter
+  3. {run_id}_colab.zip — panels, audio, music, narrations
 
-The Colab notebook reads job.json to know what to render, runs render.py
-against the zip, and saves the output MP4 back to the same Drive folder.
-
-Auth:   config/service_account.json (Drive API scope: drive.file)
-Folder: GOOGLE_DRIVE_FOLDER_ID from config/.env
+The Colab notebook reads job.json, runs render.py against the zip,
+and saves the output MP4 back to the same Drive folder.
+The Pi polls for {run_id}_output.mp4 to appear then downloads it.
 """
 
 import os
-import re
 import json
+import time
+import pickle
 import zipfile
 import tempfile
-from io import BytesIO
-from dotenv import load_dotenv
+import io
 
+from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "config", ".env"))
 
 FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
 
-_HERE            = os.path.dirname(os.path.abspath(__file__))
-_PROJECT_ROOT    = os.path.dirname(_HERE)
-SERVICE_ACCOUNT  = os.path.join(_PROJECT_ROOT, "config", "service_account.json")
-RENDER_SCRIPT    = os.path.join(_PROJECT_ROOT, ".github", "scripts", "render.py")
-
-SCOPES = ["https://www.googleapis.com/auth/drive.file"]
-
 try:
     from modules.paths import OUTPUT_DIR
 except ImportError:
-    OUTPUT_DIR = os.path.join(_PROJECT_ROOT, "assets", "output")
+    OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "output")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-# ── Auth ──────────────────────────────────────────────────────────────────────
-
 def _get_drive_service():
-    """Return an authenticated Drive v3 service using the service account."""
-    from google.oauth2 import service_account
+    """Load Drive service using token.pickle OAuth credentials."""
     from googleapiclient.discovery import build
-
-    creds = service_account.Credentials.from_service_account_file(
-        SERVICE_ACCOUNT, scopes=SCOPES
+    token_path = os.path.join(
+        os.path.dirname(__file__), "..", "config", "token.pickle"
     )
-    return build("drive", "v3", credentials=creds, cache_discovery=False)
+    with open(token_path, "rb") as f:
+        creds = pickle.load(f)
+    return build("drive", "v3", credentials=creds)
 
 
-# ── Drive helpers ─────────────────────────────────────────────────────────────
+def _upload_file(service, name, content, mime_type="application/octet-stream"):
+    """Upload bytes or file path to Drive folder. Returns file ID."""
+    from googleapiclient.http import MediaIoBaseUpload, MediaFileUpload
 
-def _find_file(service, name, folder_id):
-    """Return file ID if `name` exists in `folder_id`, else None."""
-    q = f"name='{name}' and '{folder_id}' in parents and trashed=false"
-    resp = service.files().list(q=q, fields="files(id)", pageSize=1).execute()
-    files = resp.get("files", [])
-    return files[0]["id"] if files else None
+    meta = {"name": name, "parents": [FOLDER_ID]}
 
-
-def _upload_file(service, folder_id, filename,
-                 file_path=None, file_bytes=None,
-                 mimetype="application/octet-stream"):
-    """
-    Upload a file to Drive, overwriting any existing file with the same name.
-    Supply either file_path (reads from disk) or file_bytes (in-memory).
-    Returns the Drive file ID.
-    """
-    from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
-
-    if file_path:
-        media = MediaFileUpload(file_path, mimetype=mimetype, resumable=True)
+    if isinstance(content, (str, os.PathLike)):
+        media = MediaFileUpload(content, mimetype=mime_type, resumable=True)
     else:
-        media = MediaIoBaseUpload(BytesIO(file_bytes), mimetype=mimetype,
-                                  resumable=False)
+        media = MediaIoBaseUpload(
+            io.BytesIO(content), mimetype=mime_type, resumable=True
+        )
 
-    existing_id = _find_file(service, filename, folder_id)
+    # Delete existing file with same name first
+    existing = service.files().list(
+        q=f"name='{name}' and '{FOLDER_ID}' in parents",
+        fields="files(id)"
+    ).execute().get("files", [])
+    for f in existing:
+        service.files().delete(fileId=f["id"]).execute()
 
-    if existing_id:
-        result = service.files().update(
-            fileId=existing_id,
-            media_body=media,
-            fields="id",
-        ).execute()
-    else:
-        metadata = {"name": filename, "parents": [folder_id]}
-        result = service.files().create(
-            body=metadata,
-            media_body=media,
-            fields="id",
-        ).execute()
-
+    result = service.files().create(
+        body=meta, media_body=media, fields="id"
+    ).execute()
     return result["id"]
 
 
-# ── Asset packaging ───────────────────────────────────────────────────────────
-
-def _package_assets(scenes, image_paths, audio_paths, music_path,
-                    run_id, manhwa, chapter_number):
-    """Bundle all render assets into a zip. Returns the zip file path."""
-    manhwa_safe = re.sub(r"[^a-zA-Z0-9_]", "_", manhwa["title"])
-    ch          = int(chapter_number)
-    zip_path    = os.path.join(tempfile.gettempdir(), f"{run_id}_colab.zip")
-
-    print(f"[Colab] Packaging assets → {os.path.basename(zip_path)}...")
-    narrations = {}
-
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for i, img in enumerate(image_paths):
-            if img and os.path.exists(img):
-                ext = os.path.splitext(img)[1]
-                zf.write(img, f"panels/{manhwa_safe}/ch{ch:03d}/panel_{i+1:03d}{ext}")
-
-        for i, aud in enumerate(audio_paths):
-            if aud and os.path.exists(aud):
-                zf.write(aud, f"audio/{os.path.basename(aud)}")
-
-        if music_path and os.path.exists(music_path):
-            zf.write(music_path, f"music/{os.path.basename(music_path)}")
-
-        for i, scene in enumerate(scenes):
-            if isinstance(scene, dict) and scene.get("narration"):
-                narrations[str(i)] = scene["narration"]
-        if narrations:
-            zf.writestr("narrations.json", json.dumps(narrations))
-
-    mb = os.path.getsize(zip_path) / (1024 * 1024)
-    print(f"[Colab] Package ready: {mb:.1f} MB")
-    return zip_path
+def _find_output(service, run_id, timeout=7200, interval=30):
+    """Poll Drive folder for {run_id}_output.mp4. Returns file ID or None."""
+    name = f"{run_id}_output.mp4"
+    elapsed = 0
+    while elapsed < timeout:
+        time.sleep(interval)
+        elapsed += interval
+        files = service.files().list(
+            q=f"name='{name}' and '{FOLDER_ID}' in parents",
+            fields="files(id,size)"
+        ).execute().get("files", [])
+        if files:
+            print(f"  [Colab] Output found after {elapsed}s")
+            return files[0]["id"]
+        print(f"  [Colab] Waiting for Colab to finish... ({elapsed}s)")
+    return None
 
 
-# ── Public entry point ────────────────────────────────────────────────────────
+def _download_file(service, file_id, dest_path):
+    """Download Drive file to local path."""
+    from googleapiclient.http import MediaIoBaseDownload
+    request = service.files().get_media(fileId=file_id)
+    with open(dest_path, "wb") as f:
+        dl = MediaIoBaseDownload(f, request)
+        done = False
+        while not done:
+            _, done = dl.next_chunk()
+    return dest_path
+
 
 def render_with_colab(scenes, image_paths, audio_paths, music_path,
-                      run_id, manhwa, chapter_number):
+                      run_id, manhwa, chapter_number, **kwargs):
     """
-    Stage render assets in Google Drive for a Colab notebook to process.
-
-    Upload order:
-      1. render.py  — render script (overwrites any previous copy)
-      2. job.json   — {run_id, manhwa, chapter} (overwrites any previous copy)
-      3. <run_id>_colab.zip — all panels + audio + music + narrations
-
-    Returns (None, []) — Colab runs interactively so no video path is
-    returned here. Interface is compatible with the other *_renderer modules.
+    Stage assets to Google Drive for Colab rendering.
+    Returns (video_path, []) or (None, []).
     """
     if not FOLDER_ID:
-        print("[Colab] GOOGLE_DRIVE_FOLDER_ID not set in config/.env — skipping")
-        return None, []
-
-    if not os.path.exists(SERVICE_ACCOUNT):
-        print(f"[Colab] Service account not found: {SERVICE_ACCOUNT} — skipping")
+        print("[Colab] No GOOGLE_DRIVE_FOLDER_ID set — skipping")
         return None, []
 
     print(f"\n[Colab] Staging assets — {manhwa['title']} Ch.{chapter_number}")
@@ -165,61 +118,87 @@ def render_with_colab(scenes, image_paths, audio_paths, music_path,
         print(f"[Colab] Drive auth failed: {e}")
         return None, []
 
-    # 1. Upload render.py
-    if not os.path.exists(RENDER_SCRIPT):
-        print(f"[Colab] render.py not found at {RENDER_SCRIPT} — skipping")
-        return None, []
-
+    # Upload render.py
+    render_script = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "scripts", "render.py"
+    )
     print(f"[Colab] Uploading render.py...", end=" ", flush=True)
     try:
-        _upload_file(service, FOLDER_ID, "render.py",
-                     file_path=RENDER_SCRIPT, mimetype="text/x-python")
+        _upload_file(service, "render.py", render_script, "text/x-python")
         print("OK")
     except Exception as e:
         print(f"FAILED ({e})")
         return None, []
 
-    # 2. Upload job.json
-    job_payload = json.dumps({
-        "run_id":  run_id,
-        "manhwa":  manhwa["title"],
-        "chapter": str(chapter_number),
-    }, indent=2).encode()
-
+    # Write job.json
+    job = {
+        "run_id": run_id,
+        "manhwa": manhwa["title"],
+        "chapter": int(chapter_number)
+    }
     print(f"[Colab] Uploading job.json...", end=" ", flush=True)
     try:
-        _upload_file(service, FOLDER_ID, "job.json",
-                     file_bytes=job_payload, mimetype="application/json")
+        _upload_file(service, "job.json",
+                     json.dumps(job).encode(), "application/json")
         print("OK")
     except Exception as e:
         print(f"FAILED ({e})")
         return None, []
 
-    # 3. Package and upload assets zip
-    try:
-        zip_path = _package_assets(
-            scenes, image_paths, audio_paths,
-            music_path, run_id, manhwa, chapter_number,
-        )
-    except Exception as e:
-        print(f"[Colab] Packaging failed: {e}")
-        return None, []
+    # Package and upload assets zip
+    import re
+    manhwa_safe = re.sub(r"[^a-zA-Z0-9_]", "_", manhwa["title"])
+    ch = int(chapter_number)
+    zip_name = f"{run_id}_colab.zip"
+    zip_path = os.path.join(tempfile.gettempdir(), zip_name)
 
-    zip_name = os.path.basename(zip_path)
+    narrations = {}
+    print(f"[Colab] Packaging assets...", end=" ", flush=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i, img in enumerate(image_paths):
+            if img and os.path.exists(img):
+                ext = os.path.splitext(img)[1]
+                zf.write(img, f"panels/{manhwa_safe}/ch{ch:03d}/panel_{i+1:03d}{ext}")
+        for i, aud in enumerate(audio_paths):
+            if aud and os.path.exists(aud):
+                zf.write(aud, f"audio/{os.path.basename(aud)}")
+        if music_path and os.path.exists(music_path):
+            zf.write(music_path, f"music/{os.path.basename(music_path)}")
+        for i, scene in enumerate(scenes):
+            if isinstance(scene, dict) and scene.get("narration"):
+                narrations[str(i)] = scene["narration"]
+        if narrations:
+            zf.writestr("narrations.json", json.dumps(narrations))
+
+    mb = os.path.getsize(zip_path) / (1024 * 1024)
+    print(f"{mb:.1f}MB")
+
     print(f"[Colab] Uploading {zip_name}...", end=" ", flush=True)
     try:
-        _upload_file(service, FOLDER_ID, zip_name,
-                     file_path=zip_path, mimetype="application/zip")
+        _upload_file(service, zip_name, zip_path, "application/zip")
+        os.unlink(zip_path)
         print("OK")
     except Exception as e:
         print(f"FAILED ({e})")
         return None, []
-    finally:
-        try:
-            os.unlink(zip_path)
-        except Exception:
-            pass
 
-    print(f"[Colab] Done — open your Colab notebook to render")
-    print(f"[Colab] https://drive.google.com/drive/folders/{FOLDER_ID}")
-    return None, []
+    print(f"[Colab] Assets staged. Run the Colab notebook now.")
+    print(f"[Colab] Polling for output...")
+
+    # Poll for output
+    file_id = _find_output(service, run_id)
+    if not file_id:
+        print(f"[Colab] Timed out waiting for output")
+        return None, []
+
+    # Download
+    output_path = os.path.join(OUTPUT_DIR, f"{run_id}_final.mp4")
+    print(f"[Colab] Downloading output...", end=" ", flush=True)
+    try:
+        _download_file(service, file_id, output_path)
+        mb = os.path.getsize(output_path) / (1024 * 1024)
+        print(f"OK ({mb:.1f}MB)")
+        return output_path, []
+    except Exception as e:
+        print(f"FAILED ({e})")
+        return None, []
