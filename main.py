@@ -53,6 +53,7 @@ from modules.voice_generator    import generate_all_scene_audio, get_audio_durat
 from modules.music_fetcher      import fetch_music
 from modules.github_renderer    import render_with_github_actions, split_scenes_into_segments
 USE_RAILWAY = os.getenv("USE_RAILWAY", "false").lower() == "true"
+USE_COLAB   = bool(os.getenv("GOOGLE_DRIVE_FOLDER_ID", ""))
 from modules.youtube_uploader   import (
     upload_longform, upload_short, set_thumbnail,
     upload_segment, upload_full_video,
@@ -398,6 +399,14 @@ def run_chapter(manhwa, chapter):
         )
 
         full_video_path, render_segments = None, []
+
+        # ── Stage assets to Google Drive for Colab ────────────────────────────
+        if USE_COLAB:
+            try:
+                from modules.colab_renderer import render_with_colab
+                render_with_colab(**render_kwargs)
+            except Exception as e:
+                print(f"  [Colab] Staging error: {e} — continuing")
 
         # ── Try Railway first ────────────────────────────────────────────────
         if USE_RAILWAY:
