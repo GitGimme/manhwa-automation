@@ -2,7 +2,8 @@ import os, re, sys, json, argparse, glob
 import numpy as np
 from PIL import Image
 from moviepy.editor import (
-    ImageClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip
+    ImageClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip,
+    concatenate_audioclips,
 )
 
 CANVAS_W = 1920
@@ -62,15 +63,29 @@ def main():
     parser.add_argument("--run_id",  required=True)
     parser.add_argument("--manhwa",  required=True)
     parser.add_argument("--chapter", required=True)
+    parser.add_argument(
+        "--vault",
+        default="/mnt/vault",
+        help="Path where the Pi vault is mounted (default: /mnt/vault)",
+    )
     args = parser.parse_args()
 
-    assets_dir = "render_assets"
-    output_dir = "output"
-    os.makedirs(output_dir, exist_ok=True)
-
+    vault_path  = os.path.join(args.vault, "youtube_project")
+    assets_dir  = os.path.join(vault_path, "assets")
     manhwa_safe = re.sub(r"[^a-zA-Z0-9_]", "_", args.manhwa)
     ch          = int(args.chapter)
-    panel_dir   = os.path.join(assets_dir, "panels", manhwa_safe, f"ch{ch:03d}")
+
+    panel_dir  = os.path.join(assets_dir, "panels", manhwa_safe, f"ch{ch:03d}")
+    audio_dir  = os.path.join(assets_dir, "audio",  manhwa_safe, f"ch{ch:03d}")
+    music_dir  = os.path.join(assets_dir, "music")
+    output_dir = os.path.join(assets_dir, "output", manhwa_safe, f"ch{ch:03d}")
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    print(f"Vault:      {vault_path}")
+    print(f"Panels:     {panel_dir}")
+    print(f"Audio:      {audio_dir}")
+    print(f"Output:     {output_dir}")
 
     if not os.path.isdir(panel_dir):
         print(f"Panel dir not found: {panel_dir}")
@@ -84,7 +99,10 @@ def main():
     panels = [p for p in panels if is_story_panel(p)]
     print(f"Found {len(panels)} story panels")
 
-    audio_dir  = os.path.join(assets_dir, "audio")
+    if not os.path.isdir(audio_dir):
+        print(f"Audio dir not found: {audio_dir}")
+        sys.exit(1)
+
     audio_files = sorted([
         os.path.join(audio_dir, f)
         for f in os.listdir(audio_dir)
@@ -95,7 +113,7 @@ def main():
         print("No audio files")
         sys.exit(1)
 
-    narration_file = os.path.join(assets_dir, "narrations.json")
+    narration_file = os.path.join(output_dir, "narrations.json")
     narrations     = json.load(open(narration_file)) if os.path.exists(narration_file) else {}
 
     # Build scene clips
@@ -122,16 +140,13 @@ def main():
     final_clip = concatenate_videoclips(clips, method="compose")
 
     # Mix in background music at 10% volume
-    music_files = glob.glob(os.path.join(assets_dir, "music", "*.mp3"))
+    music_files = glob.glob(os.path.join(music_dir, "*.mp3"))
     if music_files:
         try:
             music = AudioFileClip(music_files[0]).volumex(0.10)
-            # Loop music to match video length
             if music.duration < final_clip.duration:
-                loops  = int(final_clip.duration / music.duration) + 1
-                import itertools
-                from moviepy.editor import concatenate_audioclips
-                music  = concatenate_audioclips([music] * loops)
+                loops = int(final_clip.duration / music.duration) + 1
+                music = concatenate_audioclips([music] * loops)
             music      = music.subclip(0, final_clip.duration)
             mixed      = CompositeAudioClip([final_clip.audio, music])
             final_clip = final_clip.set_audio(mixed)
