@@ -249,7 +249,13 @@ def run_chapter(manhwa, chapter):
         ]) if os.path.isdir(panel_dir) else []
         panels = _validate_panels(raw)
         print(f"  {len(panels)}/{len(raw)} panels valid (cached)")
-    else:
+        if not panels:
+            print(f"  Panels missing — resetting session to re-fetch")
+            session = update_session(title, chapter, state="pending",
+                                     scenes=0, segments=[], shorts=[],
+                                     video_path=None, full_video_path=None,
+                                     youtube_url=None, full_video_url=None)
+    if not session_at_or_past(session, "panels"):
         panels = fetch_panels(manhwa, chapter)
         if not panels:
             print(f"  No panels found for Ch.{chapter}")
