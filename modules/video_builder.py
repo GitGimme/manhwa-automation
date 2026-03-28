@@ -506,9 +506,28 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
     """
     print(f"[VideoBuilder] Building video for {manhwa['title']} Chapter {chapter_number}...")
 
-    # ── IONOS VPS render (primary) ────────────────────────────────────────────
+    # ── Shotstack cloud render (primary) ──────────────────────────────────────
+    if USE_SHOTSTACK:
+        print("[VideoBuilder] Renderer 1/5: Shotstack (primary)...")
+        try:
+            import sys
+            sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+            from shotstack_renderer import render_with_shotstack
+            result = render_with_shotstack(
+                scenes, image_paths, audio_paths, music_path,
+                run_id, manhwa, chapter_number
+            )
+            video_path = result[0] if isinstance(result, tuple) else result
+            if video_path and os.path.exists(video_path):
+                print(f"[VideoBuilder] Shotstack succeeded: {os.path.basename(video_path)}")
+                return video_path
+            print("[VideoBuilder] Shotstack returned no video — trying IONOS")
+        except Exception as e:
+            print(f"[VideoBuilder] Shotstack error: {e} — trying IONOS")
+
+    # ── IONOS VPS render (fallback 1) ─────────────────────────────────────────
     if USE_IONOS:
-        print("[VideoBuilder] Renderer 1/4: IONOS VPS (primary)...")
+        print("[VideoBuilder] Renderer 2/5: IONOS VPS (fallback)...")
         try:
             from modules.ionos_renderer import render_with_ionos
             result = render_with_ionos(
@@ -523,10 +542,10 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
         except Exception as e:
             print(f"[VideoBuilder] IONOS error: {e} — trying Colab")
 
-    # ── Colab render (fallback 1) ─────────────────────────────────────────────
+    # ── Colab render (fallback 2) ─────────────────────────────────────────────
     _colab_folder = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
     if _colab_folder:
-        print("[VideoBuilder] Renderer 2/4: Colab (fallback)...")
+        print("[VideoBuilder] Renderer 3/5: Colab (fallback)...")
         try:
             from modules.colab_renderer import render_with_colab
             result = render_with_colab(
@@ -541,9 +560,9 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
         except Exception as e:
             print(f"[VideoBuilder] Colab error: {e} — trying GitHub Actions")
 
-    # ── Railway render (fallback 2) ───────────────────────────────────────────
+    # ── Railway render (fallback 3) ───────────────────────────────────────────
     if USE_RAILWAY:
-        print("[VideoBuilder] Renderer 3/4: Railway (fallback)...")
+        print("[VideoBuilder] Renderer 4/5: Railway (fallback)...")
         try:
             from modules.railway_renderer import render_with_railway
             result = render_with_railway(
@@ -560,7 +579,7 @@ def build_video(scenes, image_paths, audio_paths, music_path, run_id, manhwa, ch
 
     # ── GitHub Actions render (fallback 3) ────────────────────────────────────
     if USE_GITHUB:
-        print("[VideoBuilder] Renderer 4/4: GitHub Actions (fallback)...")
+        print("[VideoBuilder] Renderer 5/5: GitHub Actions (fallback)...")
         try:
             from modules.github_renderer import render_with_github_actions
             result = render_with_github_actions(

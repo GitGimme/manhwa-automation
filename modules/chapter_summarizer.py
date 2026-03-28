@@ -11,6 +11,7 @@ Both models have 500k tokens/day free on Groq — plenty for multiple runs.
 """
 
 import os
+import json
 import base64
 import time
 import re
@@ -333,4 +334,26 @@ def generate_chapter_script(manhwa, chapter_number, panel_paths, chapters_in_vid
     minutes    = round(word_count / 150, 1)
     print("\n[Summarizer] " + str(len(scenes)) + "/" + str(total) + " panels scripted.")
     print("  ~" + str(word_count) + " words / ~" + str(minutes) + " min audio")
+
+    # ── Save scene_map.json ───────────────────────────────────────────────────
+    try:
+        from modules.paths import chapter_output_dir
+        out_dir = chapter_output_dir(manhwa_title, chapter_number)
+        os.makedirs(out_dir, exist_ok=True)
+        scene_map = []
+        for i, scene in enumerate(scenes):
+            scene_map.append({
+                "panel":             os.path.basename(scene["panel_path"]),
+                "panel_index":       i,
+                "vision_description": scene.get("description", ""),
+                "narration":         scene["narration"],
+                "audio":             f"scene_{i:02d}.wav",
+            })
+        map_path = os.path.join(out_dir, "scene_map.json")
+        with open(map_path, "w", encoding="utf-8") as f:
+            json.dump(scene_map, f, indent=2, ensure_ascii=False)
+        print(f"[Summarizer] scene_map.json saved → {map_path}")
+    except Exception as e:
+        print(f"[Summarizer] scene_map.json save failed: {e}")
+
     return scenes

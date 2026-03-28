@@ -173,17 +173,29 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         )
         print(f"[IONOS] vault/assets/panels: {ls_out[:200]}")
 
-        # 5. Run render.py on VPS (reads/writes vault directly)
+        # 5. Run render.py on VPS — stream stdout line by line in real time
         print(f"[IONOS] Running render.py on VPS...")
         cmd = (
             f"cd {IONOS_VAULT_PATH}/youtube_project && "
-            f"python3 {remote_render} "
+            f"python3 -u {remote_render} "
             f"--run_id {run_id} "
             f"--manhwa '{manhwa['title']}' "
             f"--chapter {ch} "
             f"--vault {IONOS_VAULT_PATH}"
         )
-        _run(client, cmd, timeout=7200)
+        _, stdout_stream, stderr_stream = client.exec_command(cmd)
+        stdout_stream.channel.set_keepalive(60)
+        # Stream stdout as lines arrive
+        for line in iter(stdout_stream.readline, ""):
+            line = line.rstrip("\n")
+            if line:
+                print(f"  [IONOS] {line}", flush=True)
+        render_exit = stdout_stream.channel.recv_exit_status()
+        render_err  = stderr_stream.read().decode(errors="replace").strip()
+        if render_exit != 0:
+            if render_err:
+                print(f"[IONOS] stderr: {render_err[-800:]}")
+            raise RuntimeError(f"render.py failed (exit {render_exit})")
 
         # 6. Clean up /tmp/ on VPS
         print(f"[IONOS] Cleaning up VPS /tmp/...", end=" ", flush=True)
