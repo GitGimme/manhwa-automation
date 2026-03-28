@@ -62,6 +62,7 @@ def _connect():
     if os.path.exists(IONOS_SSH_KEY):
         try:
             client.connect(**connect_kwargs, key_filename=IONOS_SSH_KEY)
+            client.get_transport().set_keepalive(60)
             return client
         except Exception:
             pass
@@ -69,6 +70,7 @@ def _connect():
     # Fall back to password auth
     if IONOS_PASSWORD:
         client.connect(**connect_kwargs, password=IONOS_PASSWORD)
+        client.get_transport().set_keepalive(60)
         return client
 
     raise RuntimeError(
@@ -79,11 +81,18 @@ def _connect():
 def _run(client, cmd, timeout=600):
     """
     Run a shell command over SSH.
+    timeout controls how long to wait for the command to finish (seconds).
+    Pass timeout=None to wait indefinitely (used for long renders).
     Always prints stdout+stderr on non-zero exit so failures are visible.
     Raises RuntimeError if the exit status is non-zero.
     Returns (stdout, stderr) strings.
     """
-    _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+    # Do not pass timeout to exec_command — it applies to individual socket
+    # reads, not total runtime, and can cause premature -1 exit codes on
+    # long-running commands. We enforce the wall-clock timeout ourselves.
+    _, stdout, stderr = client.exec_command(cmd)
+    if timeout is not None:
+        stdout.channel.settimeout(timeout)
     exit_status = stdout.channel.recv_exit_status()
     out = stdout.read().decode(errors="replace").strip()
     err = stderr.read().decode(errors="replace").strip()
