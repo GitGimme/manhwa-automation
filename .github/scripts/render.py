@@ -1,7 +1,7 @@
 import os, re, sys, json, argparse, glob
 import numpy as np
 from PIL import Image
-from moviepy.editor import (
+from moviepy import (
     ImageClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip,
     concatenate_audioclips,
 )
