@@ -50,8 +50,8 @@ def build_scene(panel_path, audio_path, narration=""):
         audio    = AudioFileClip(audio_path)
         duration = audio.duration
         frame    = scale_and_pad(panel_path)
-        clip     = ImageClip(frame, duration=duration).set_fps(FPS)
-        clip     = clip.set_audio(audio)
+        clip     = ImageClip(frame, duration=duration).with_fps(FPS)
+        clip     = clip.with_audio(audio)
         return clip
     except Exception as e:
         print(f"    build_scene error: {e}")
@@ -143,13 +143,13 @@ def main():
     music_files = glob.glob(os.path.join(music_dir, "*.mp3"))
     if music_files:
         try:
-            music = AudioFileClip(music_files[0]).volumex(0.10)
+            music = AudioFileClip(music_files[0]).with_volume_scaled(0.10)
             if music.duration < final_clip.duration:
                 loops = int(final_clip.duration / music.duration) + 1
                 music = concatenate_audioclips([music] * loops)
-            music      = music.subclip(0, final_clip.duration)
+            music      = music.with_end(final_clip.duration)
             mixed      = CompositeAudioClip([final_clip.audio, music])
-            final_clip = final_clip.set_audio(mixed)
+            final_clip = final_clip.with_audio(mixed)
             print(f"Music mixed: {os.path.basename(music_files[0])}")
         except Exception as e:
             print(f"Music mix failed ({e}) — continuing without music")
