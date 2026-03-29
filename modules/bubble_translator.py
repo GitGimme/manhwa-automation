@@ -1,14 +1,17 @@
 """
 bubble_translator.py
-Detects and translates speech/thought/narration bubbles in manga panels.
+Detects and translates every piece of text in manga/manhwa panels using Groq vision.
 
-Key behaviours:
-- Only touches text INSIDE bubbles — free art text (sound effects, etc.) is left alone
-- Font is maximised to fill the bubble (starts large, shrinks until it fits)
-- Text is centred, bold, black on white inside each bubble
-- Cached: skips panels that already have _en.png
+Text handling by type:
+  speech_bubble / thought_bubble / narration:
+    → white-fill box, 2px gray border, centered English text at max fitting size
+  sfx / title (decorative/stylized):
+    → white-fill box only — erased so it doesn't distract; narration covers content
 
-Also handles smart panel splitting for very tall panels (aspect ratio < 0.3).
+Font is maximised: starts at min(box_w, box_h)//3 and shrinks until wrapped text fits.
+Cached per panel — skips if _en.png already exists.
+
+Panel splitting: scale-to-1080px-wide approach (see split_tall_panels).
 """
 
 import os
@@ -26,30 +29,25 @@ FONT_PATH = os.path.join(
     "assets", "Roboto-Bold.ttf"
 )
 
-# Padding inside the bubble bounding box for the text area
-INNER_PAD = 10
+INNER_PAD    = 5    # px padding inside bubble before text begins
+BORDER_COLOR = (160, 160, 160)   # light gray border on translated bubbles
+BORDER_WIDTH = 2
 
 LANG_NAMES = {
-    "pt-br": "Portuguese (Brazilian)",
-    "pt":    "Portuguese",
-    "es":    "Spanish",
-    "es-la": "Spanish (Latin American)",
-    "fr":    "French",
-    "de":    "German",
-    "it":    "Italian",
-    "ja":    "Japanese",
-    "ko":    "Korean",
-    "zh":    "Chinese (Simplified)",
-    "zh-hk": "Chinese (Traditional)",
-    "ru":    "Russian",
-    "id":    "Indonesian",
-    "th":    "Thai",
-    "vi":    "Vietnamese",
-    "ar":    "Arabic",
-    "pl":    "Polish",
-    "nl":    "Dutch",
+    "pt-br": "Portuguese (Brazilian)", "pt":    "Portuguese",
+    "es":    "Spanish",                "es-la": "Spanish (Latin American)",
+    "fr":    "French",                 "de":    "German",
+    "it":    "Italian",                "ja":    "Japanese",
+    "ko":    "Korean",                 "zh":    "Chinese (Simplified)",
+    "zh-hk": "Chinese (Traditional)", "ru":    "Russian",
+    "id":    "Indonesian",             "th":    "Thai",
+    "vi":    "Vietnamese",             "ar":    "Arabic",
+    "pl":    "Polish",                 "nl":    "Dutch",
     "tr":    "Turkish",
 }
+
+ERASE_TYPES   = {"sfx", "title"}        # erase only, no replacement text
+REPLACE_TYPES = {"speech_bubble", "thought_bubble", "narration"}
 
 
 def _lang_display(code):
@@ -64,13 +62,13 @@ def _image_to_base64(path):
 def _mime(path):
     ext = os.path.splitext(path)[1].lower()
     return {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-            ".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+            ".png": "image/png",  ".webp": "image/webp"}.get(ext, "image/jpeg")
 
 
 # ── Font helpers ──────────────────────────────────────────────────────────────
 
 def _font(size):
-    """Load Roboto-Bold at size, fall back to PIL default."""
+    size = max(8, int(size))
     try:
         if os.path.exists(FONT_PATH):
             return ImageFont.truetype(FONT_PATH, size)
@@ -79,108 +77,127 @@ def _font(size):
     return ImageFont.load_default()
 
 
-def _text_width(font, text):
-    """Accurate pixel width of a text string with this font."""
+def _line_h(font):
+    """Pixel height of one text line (ascent + descent + 2px leading)."""
+    try:
+        a, d = font.getmetrics()
+        return a + d + 2
+    except Exception:
+        return getattr(font, "size", 12) + 4
+
+
+def _line_w(font, text):
+    """Pixel width of a single text string."""
     try:
         bb = font.getbbox(text)
         return bb[2] - bb[0]
     except Exception:
         try:
-            return font.getlength(text)
+            return int(font.getlength(text))
         except Exception:
-            return len(text) * max(6, getattr(font, "size", 12) // 2)
-
-
-def _text_height(font):
-    """Accurate pixel height (ascent + descent)."""
-    try:
-        a, d = font.getmetrics()
-        return a + d
-    except Exception:
-        return getattr(font, "size", 12) + 4
+            return len(text) * max(6, getattr(font, "size", 10) // 2)
 
 
 def _wrap(text, font, max_px):
-    """Word-wrap text so each line is ≤ max_px wide. Returns list of lines."""
-    words   = text.split()
-    lines   = []
-    current = []
-
+    """Word-wrap text so every line fits within max_px. Returns list of lines."""
+    words, lines, cur = text.split(), [], []
     for word in words:
-        trial = " ".join(current + [word])
-        if _text_width(font, trial) <= max_px or not current:
-            current.append(word)
+        trial = " ".join(cur + [word])
+        if _line_w(font, trial) <= max_px or not cur:
+            cur.append(word)
         else:
-            lines.append(" ".join(current))
-            current = [word]
-
-    if current:
-        lines.append(" ".join(current))
-
+            lines.append(" ".join(cur))
+            cur = [word]
+    if cur:
+        lines.append(" ".join(cur))
     return lines or [text]
 
 
-def _best_fit(text, inner_w, inner_h):
+def _best_fit(text, box_w, box_h):
     """
-    Find the LARGEST font size where word-wrapped text fits inside inner_w × inner_h.
-    Returns (font, lines, line_height).
-    Never returns None — falls back to smallest size.
+    Return the largest (font, lines, line_height) where word-wrapped text
+    fits inside box_w × box_h (already inset by INNER_PAD).
+    Start size = min(box_w, box_h) // 3, never less than 8.
     """
-    # Start size = fit roughly 2–3 lines of text in the bubble height
-    start = max(8, min(120, int(inner_h * 0.42)))
+    inner_w = max(1, box_w - INNER_PAD * 2)
+    inner_h = max(1, box_h - INNER_PAD * 2)
+    start   = max(8, min(box_w, box_h) // 3)
 
     for size in range(start, 7, -1):
         f       = _font(size)
-        lh      = _text_height(f) + 2
+        lh      = _line_h(f)
         wrapped = _wrap(text, f, inner_w)
         if len(wrapped) * lh <= inner_h:
-            return f, wrapped, lh
+            return f, wrapped, lh, inner_w, inner_h
 
-    # Absolute fallback: smallest size, don't check fit
+    # Fallback: use size 8, ignore overflow
     f       = _font(8)
+    lh      = _line_h(f)
     wrapped = _wrap(text, f, inner_w)
-    lh      = _text_height(f) + 2
-    return f, wrapped, lh
+    return f, wrapped, lh, inner_w, inner_h
+
+
+def _draw_text_centered(draw, x1, y1, box_w, box_h, text, font, wrapped, lh,
+                        inner_w, inner_h):
+    """Draw word-wrapped text centred inside the bubble bounding box."""
+    block_h = len(wrapped) * lh
+    start_y = y1 + INNER_PAD + max(0, (inner_h - block_h) // 2)
+
+    for line in wrapped:
+        lw    = _line_w(font, line)
+        pos_x = x1 + INNER_PAD + max(0, (inner_w - lw) // 2)
+        draw.text((pos_x, start_y), line, fill="black", font=font)
+        start_y += lh
 
 
 # ── Vision prompt ─────────────────────────────────────────────────────────────
 
 PROMPT_TMPL = """\
-This is a manga/manhwa panel in {lang}.
+Find EVERY piece of text visible in this manga/manhwa panel. It is written in {lang}.
 
-Find every speech bubble, thought bubble, and narration box that contains text.
-DO NOT include:
-  - Sound effects (onomatopoeia) written as part of the artwork
-  - Text that is floating freely in the scene without a visible bubble/box around it
-  - Author notes, chapter titles, or watermarks
+Include ALL of the following:
+  - Speech bubbles (oval or round containers with character dialogue)
+  - Thought bubbles (cloud-shaped containers)
+  - Rectangular narration boxes (story captions)
+  - Large stylized title or name text overlaid on the panel (e.g. character names, chapter titles)
+  - Sound effects / onomatopoeia (e.g. BOOM, CRASH, 쾅)
+  - Any other text anywhere in the image
 
-For each BUBBLE or BOX only, return a JSON array:
+Return a JSON array — one object per text element:
 [
   {{
-    "english_text": "Translated English text here",
-    "x_pct": 12.5,
-    "y_pct": 8.0,
-    "w_pct": 25.0,
-    "h_pct": 15.0
+    "original_text": "exact original text in {lang}",
+    "english_text":  "English translation (empty string for sfx/title)",
+    "text_type":     "speech_bubble|thought_bubble|narration|sfx|title",
+    "x_pct":  12.5,
+    "y_pct":   8.0,
+    "w_pct":  25.0,
+    "h_pct":  15.0
   }}
 ]
 
-x_pct/y_pct = top-left corner of the bubble as % of image width/height
-w_pct/h_pct = bubble width/height as % of image width/height
+Coordinate rules:
+  x_pct / y_pct = top-left corner of the text element as % of image width/height
+  w_pct / h_pct = width/height of the text bounding box as % of image width/height
+  Make each bounding box TIGHT around its text — do NOT use the whole panel size.
 
-Be precise with the bounding box — make it TIGHT around the bubble, not the whole panel.
-Return [] if there are no speech/thought/narration bubbles.
-Return ONLY the JSON array, no explanation."""
+Translation rules:
+  speech_bubble, thought_bubble, narration → provide full English translation in english_text
+  sfx, title → set english_text to "" (we erase these without replacement)
+
+Be thorough — do not skip any text, no matter how small or decorative.
+Return ONLY the JSON array. No explanation, no markdown."""
 
 
-# ── Core translate function ───────────────────────────────────────────────────
+# ── Core translate ────────────────────────────────────────────────────────────
 
 def translate_panel(image_path, language):
     """
-    Translate speech/thought/narration bubbles in one panel.
-    Leaves all other text (sound effects, art text) untouched.
+    Find and translate every text element in one panel.
+    - Bubbles/narration: white fill → gray border → centred English text
+    - SFX/title: white fill only (erased, not replaced)
 
-    Returns _en.png path (new or cached), or original path if nothing to do.
+    Returns _en.png path (new or cached), or original path if nothing modified.
     """
     base    = os.path.splitext(image_path)[0]
     en_path = base + "_en.png"
@@ -193,6 +210,7 @@ def translate_panel(image_path, language):
 
     prompt = PROMPT_TMPL.format(lang=_lang_display(language))
 
+    # ── Call Groq vision ──────────────────────────────────────────────────────
     try:
         from groq import Groq
         client  = Groq(api_key=GROQ_API_KEY)
@@ -209,7 +227,7 @@ def translate_panel(image_path, language):
                     {"type": "text", "text": prompt},
                 ],
             }],
-            max_tokens=2000,
+            max_tokens=3000,
             temperature=0.0,
         )
         raw = resp.choices[0].message.content.strip()
@@ -217,75 +235,69 @@ def translate_panel(image_path, language):
         print(f"  [BubbleTranslator] API error: {e}")
         return image_path
 
-    # Extract JSON array
+    # ── Parse JSON ────────────────────────────────────────────────────────────
     try:
-        s = raw.find("[")
-        e = raw.rfind("]") + 1
-        bubbles = json.loads(raw[s:e]) if s >= 0 and e > s else []
+        s       = raw.find("[")
+        e_      = raw.rfind("]") + 1
+        elements = json.loads(raw[s:e_]) if s >= 0 and e_ > s else []
     except (json.JSONDecodeError, ValueError):
         print(f"  [BubbleTranslator] JSON parse failed — skipping")
         return image_path
 
-    if not bubbles:
+    if not elements:
         return image_path
 
-    # Draw translations onto image
+    # ── Draw onto image ───────────────────────────────────────────────────────
     try:
-        img       = Image.open(image_path).convert("RGB")
-        iw, ih    = img.size
-        draw      = ImageDraw.Draw(img)
-        modified  = False
+        img      = Image.open(image_path).convert("RGB")
+        iw, ih   = img.size
+        draw     = ImageDraw.Draw(img)
+        modified = False
 
-        for bubble in bubbles:
+        for el in elements:
             try:
-                english = str(bubble.get("english_text", "")).strip()
-                if not english:
+                ttype   = str(el.get("text_type", "speech_bubble")).lower().strip()
+                english = str(el.get("english_text", "")).strip()
+
+                x_pct = float(el.get("x_pct", 0))
+                y_pct = float(el.get("y_pct", 0))
+                w_pct = float(el.get("w_pct", 0))
+                h_pct = float(el.get("h_pct", 0))
+
+                # Reject implausible boxes (< 1% or > 98% of image)
+                if w_pct < 1 or h_pct < 1 or w_pct > 98 or h_pct > 98:
                     continue
 
-                x_pct = float(bubble.get("x_pct", 0))
-                y_pct = float(bubble.get("y_pct", 0))
-                w_pct = float(bubble.get("w_pct", 0))
-                h_pct = float(bubble.get("h_pct", 0))
-
-                # Skip bubbles with implausible sizes
-                if w_pct < 2 or h_pct < 2 or w_pct > 95 or h_pct > 95:
-                    continue
-
-                # Pixel coordinates (tight — no extra outer padding)
-                x1 = max(0, int(x_pct / 100 * iw))
-                y1 = max(0, int(y_pct / 100 * ih))
+                # Convert % → pixels
+                x1 = max(0,  int(x_pct / 100 * iw))
+                y1 = max(0,  int(y_pct / 100 * ih))
                 x2 = min(iw, int((x_pct + w_pct) / 100 * iw))
                 y2 = min(ih, int((y_pct + h_pct) / 100 * ih))
 
                 bw = x2 - x1
                 bh = y2 - y1
-                if bw < 10 or bh < 10:
+                if bw < 8 or bh < 8:
                     continue
 
-                # White-fill the bubble area
+                # Step 1 — always erase with white fill
                 draw.rectangle([x1, y1, x2, y2], fill="white")
-
-                # Text area with inner padding
-                inner_w = max(1, bw - INNER_PAD * 2)
-                inner_h = max(1, bh - INNER_PAD * 2)
-
-                # Find largest font that fits
-                f, lines, lh = _best_fit(english, inner_w, inner_h)
-
-                # Centre the block vertically inside the bubble
-                block_h = len(lines) * lh
-                cur_y   = y1 + INNER_PAD + max(0, (inner_h - block_h) // 2)
-
-                for line in lines:
-                    lw    = _text_width(f, line)
-                    cur_x = x1 + INNER_PAD + max(0, (inner_w - lw) // 2)
-                    draw.text((cur_x, cur_y), line, fill="black", font=f)
-                    cur_y += lh
-
                 modified = True
 
+                if ttype in ERASE_TYPES or not english:
+                    # SFX / title — erase only, no text replacement
+                    continue
+
+                # Step 2 — gray border to look like a clean bubble
+                draw.rectangle([x1, y1, x2, y2],
+                                outline=BORDER_COLOR, width=BORDER_WIDTH)
+
+                # Step 3 — find largest fitting font and draw text centred
+                f, wrapped, lh, inner_w, inner_h = _best_fit(english, bw, bh)
+                _draw_text_centered(draw, x1, y1, bw, bh,
+                                    english, f, wrapped, lh, inner_w, inner_h)
+
             except Exception as ex:
-                print(f"  [BubbleTranslator] Draw error: {ex}")
+                print(f"  [BubbleTranslator] Element error: {ex}")
                 continue
 
         if not modified:
@@ -304,7 +316,7 @@ def translate_panel(image_path, language):
 def translate_panels(panel_paths, language):
     """
     Translate all panels in a chapter (cached per panel).
-    Returns list of paths — _en.png where translated, original otherwise.
+    Returns list of paths — _en.png where modified, original otherwise.
     """
     result = []
     for i, path in enumerate(panel_paths):
@@ -318,59 +330,75 @@ def translate_panels(panel_paths, language):
                 out = en_check
                 print("cached")
             else:
-                print("no bubbles")
+                print("no text found")
         result.append(out)
     return result
 
 
 def split_tall_panels(panel_paths):
     """
-    Split panels with aspect ratio < 0.3 (very tall) into 1080 px crops
-    with 20 % overlap. Returns new list (may be longer than input).
+    Handle very tall panels (aspect ratio < 0.3) by scaling to 1080 px wide
+    and keeping the full height as ONE image. Shotstack scrolls through it.
+
+    Only splits into 2 pieces if the scaled height exceeds 15 000 px (with 30% overlap).
+    This replaces the old crop-into-many-pieces approach.
     """
     result = []
     for path in panel_paths:
         try:
-            with Image.open(path) as img:
-                pw, ph = img.size
+            with Image.open(path) as chk:
+                pw, ph = chk.size
+
             if ph == 0 or (pw / ph) >= 0.3:
+                # Normal panel — keep as-is
                 result.append(path)
                 continue
-            crops = _make_crops(path, pw, ph)
-            result.extend(crops)
-            print(f"  [BubbleTranslator] Split {os.path.basename(path)} → {len(crops)} crops")
+
+            # Scale to 1080 px wide, preserve aspect ratio
+            new_w  = 1080
+            new_h  = int(ph * (new_w / pw))
+            base   = os.path.splitext(path)[0]
+            tag    = "_scaled_en" if base.endswith("_en") else "_scaled"
+            out    = base.rstrip("_en") + tag + ".png" if base.endswith("_en") \
+                     else base + tag + ".png"
+
+            img    = Image.open(path)
+            scaled = img.resize((new_w, new_h), Image.LANCZOS)
+            img.close()
+            scaled.save(out, "PNG")
+            scaled.close()
+
+            print(f"  [PanelSplit] Scaled {os.path.basename(path)} → "
+                  f"{new_w}×{new_h}px (was {pw}×{ph}px)")
+
+            if new_h <= 15_000:
+                result.append(out)
+            else:
+                # Extremely tall — split into exactly 2 with 30% overlap
+                parts = _split_two(out, new_w, new_h)
+                result.extend(parts)
+                print(f"  [PanelSplit] Extremely tall → split into 2 parts")
+
         except Exception as ex:
-            print(f"  [BubbleTranslator] Split error {os.path.basename(path)}: {ex}")
+            print(f"  [PanelSplit] Error {os.path.basename(path)}: {ex}")
             result.append(path)
+
     return result
 
 
-def _make_crops(image_path, pw, ph):
-    """Split a tall image into 1080 px-tall crops with 20 % overlap."""
-    CROP_H = 1080
-    step   = int(CROP_H * 0.8)
+def _split_two(image_path, pw, ph):
+    """Split an extremely tall image into 2 halves with 30% overlap."""
+    overlap = int(ph * 0.15)          # each half extends 15% past centre
+    mid     = ph // 2
+    base    = os.path.splitext(image_path)[0]
 
-    base = os.path.splitext(image_path)[0]
-    if base.endswith("_en"):
-        crop_base, suffix = base[:-3], "_en"
-    else:
-        crop_base, suffix = base, ""
-
-    img   = Image.open(image_path)
-    crops = []
-    y     = 0
-    idx   = 1
-
-    while y < ph:
-        y2   = min(y + CROP_H, ph)
-        crop = img.crop((0, y, pw, y2))
-        out  = f"{crop_base}_crop{idx:02d}{suffix}.png"
-        crop.save(out, "PNG")
-        crops.append(out)
-        if y2 >= ph:
-            break
-        y   += step
-        idx += 1
-
+    img = Image.open(image_path)
+    p1  = img.crop((0, 0,           pw, mid + overlap))
+    p2  = img.crop((0, mid - overlap, pw, ph))
     img.close()
-    return crops
+
+    o1 = base + "_part1.png"
+    o2 = base + "_part2.png"
+    p1.save(o1, "PNG")
+    p2.save(o2, "PNG")
+    return [o1, o2]

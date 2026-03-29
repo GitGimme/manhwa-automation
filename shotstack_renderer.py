@@ -53,24 +53,33 @@ if os.path.exists(_env_path):
 
 def analyze_panel_whitespace(image_path):
     """
-    Examine the top and bottom 15% of a panel for whitespace.
-    Returns a dict with scroll direction/animation type.
+    Examine a panel and return the appropriate animation type.
 
-    Results:
+    Tall panels (height > 2× width, e.g. scaled webtoon strips) always use
+    scroll_down so Shotstack pans from top to bottom over the full panel.
+
+    For normal panels examine top/bottom 15% brightness:
       {"type": "scroll_down"} — top is white, content at bottom
       {"type": "scroll_up"}   — bottom is white, content at top
-      {"type": "zoom"}        — neither edge is predominantly white
+      {"type": "zoom"}        — neither edge white → slight Ken Burns zoom
     """
     try:
         from PIL import Image
-        img    = Image.open(image_path).convert("RGB")
-        w, h   = img.size
-        band_h = max(1, int(h * 0.15))
-
-        top_px    = list(img.crop((0, 0, w, band_h)).getdata())
-        bot_px    = list(img.crop((0, h - band_h, w, h)).getdata())
+        img  = Image.open(image_path).convert("RGB")
+        w, h = img.size
 
         THRESHOLD = 240
+
+        # Tall panel (webtoon strip scaled to 1080px wide) → always scroll down
+        if h > w * 2:
+            img.close()
+            return {"type": "scroll_down"}
+
+        band_h = max(1, int(h * 0.15))
+        top_px = list(img.crop((0, 0, w, band_h)).getdata())
+        bot_px = list(img.crop((0, h - band_h, w, h)).getdata())
+        img.close()
+
         top_bright = sum(sum(p) / 3 for p in top_px) / max(1, len(top_px)) > THRESHOLD
         bot_bright = sum(sum(p) / 3 for p in bot_px) / max(1, len(bot_px)) > THRESHOLD
 
