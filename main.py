@@ -82,7 +82,7 @@ SHORTS_PER_SEG  = 2     # shorts cut per segment (energy-based)
 
 def step(n, label):
     print(f"\n{'─'*60}")
-    print(f"  STEP {n}/9: {label}")
+    print(f"  STEP {n}: {label}")
     print(f"{'─'*60}")
 
 
@@ -143,7 +143,7 @@ def _print_dry_run_plan(manhwa, chapter):
     session = get_or_create_session(title, chapter)
     state   = session.get("state", "pending")
 
-    STATES = ["pending", "panels", "scripts", "audio", "video", "uploaded", "done"]
+    STATES = ["pending", "panels", "translated", "scripts", "audio", "video", "uploaded", "done"]
     state_idx = STATES.index(state) if state in STATES else 0
 
     print(f"\n{'═'*60}")
@@ -242,21 +242,27 @@ def run_chapter(manhwa, chapter):
 
 
     if session_at_or_past(session, "panels"):
-        raw = sorted([
+        # Load all images from panel dir; prefer translated (_en.png) files
+        all_imgs = sorted([
             os.path.join(panel_dir, f)
             for f in os.listdir(panel_dir)
             if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
         ]) if os.path.isdir(panel_dir) else []
-        panels = _validate_panels(raw)
-        print(f"  {len(panels)}/{len(raw)} panels valid (cached)")
+
+        # Prefer _en.png versions when they exist (translated cache)
+        en_files  = [p for p in all_imgs if p.endswith("_en.png")]
+        raw_files = [p for p in all_imgs if not p.endswith("_en.png")]
+        panels = _validate_panels(en_files if en_files else raw_files)
+        print(f"  {len(panels)}/{len(all_imgs)} panels valid (cached)")
         if not panels:
             print(f"  Panels missing — resetting session to re-fetch")
             session = update_session(title, chapter, state="pending",
                                      scenes=0, segments=[], shorts=[],
                                      video_path=None, full_video_path=None,
                                      youtube_url=None, full_video_url=None)
+
     if not session_at_or_past(session, "panels"):
-        panels = fetch_panels(manhwa, chapter)
+        panels, detected_lang = fetch_panels(manhwa, chapter)
         if not panels:
             print(f"  No panels found for Ch.{chapter}")
             return False
@@ -264,8 +270,29 @@ def run_chapter(manhwa, chapter):
         if not panels:
             print(f"  All fetched panels failed validation")
             return False
-        session = advance_state(title, chapter, "panels")
-        print(f"  {len(panels)} panels fetched and validated")
+        # Advance directly to "translated" — fetch_panels handles translation
+        update_session(title, chapter,
+                       panel_language=detected_lang,
+                       panels_translated=(detected_lang == "en"),
+                       translation_completed_at=datetime.now().isoformat())
+        session = advance_state(title, chapter, "translated")
+        print(f"  {len(panels)} panels fetched and translated [{detected_lang}]")
+    elif not session_at_or_past(session, "translated"):
+        # Raw panels exist but translation not done — run now
+        print(f"  Running translation on cached raw panels...")
+        detected_lang = session.get("panel_language", "en")
+        if not detected_lang:
+            detected_lang = "en"
+        if detected_lang != "en":
+            from modules.bubble_translator import translate_panels, split_tall_panels
+            panels = translate_panels(panels, detected_lang)
+            panels = split_tall_panels(panels)
+            panels = _validate_panels(panels)
+        update_session(title, chapter,
+                       panels_translated=True,
+                       translation_completed_at=datetime.now().isoformat())
+        session = advance_state(title, chapter, "translated")
+        print(f"  {len(panels)} panels translated [{detected_lang}]")
 
     # ── STEP 3: Scripts ───────────────────────────────────────────────────────
     step(3, "Generating narration scripts")
@@ -283,7 +310,7 @@ def run_chapter(manhwa, chapter):
             print(f"  {len(scenes)} scenes loaded from cache")
         else:
             print(f"  No cached scripts — regenerating")
-            session["state"] = "panels"
+            session["state"] = "translated"
 
     if not session_at_or_past(session, "scripts"):
         scenes = generate_chapter_script(manhwa, chapter, panels)
@@ -335,7 +362,20 @@ def run_chapter(manhwa, chapter):
     mins, secs = int(total_secs//60), int(total_secs%60)
     print(f"  Total audio: {mins}m {secs}s")
 
-    # ── STEP 4b: Music ────────────────────────────────────────────────────────
+    # ── STEP 4b: Subtitles (Groq Whisper) ────────────────────────────────────
+    step("4b", "Generating subtitles")
+    srt_files = []
+    try:
+        from modules.subtitle_generator import generate_subtitles_for_chapter
+        srt_results = generate_subtitles_for_chapter(
+            audio_paths, run_id, chapter_output_dir(title, chapter)
+        )
+        srt_files = [r for _, r in srt_results if r]
+        print(f"  {len(srt_files)}/{len(audio_paths)} SRT files generated")
+    except Exception as e:
+        print(f"  Subtitle generation failed: {e} — continuing")
+
+    # ── STEP 4c: Music ────────────────────────────────────────────────────────
     music_path = session.get("music_path")
     if not music_path or not os.path.exists(music_path or ""):
         chapter_summary = " ".join(
@@ -533,7 +573,7 @@ def run_chapter(manhwa, chapter):
         print(f"  Thumbnail exists")
     else:
         try:
-            from test_thumbnail import generate_thumbnail
+            from modules.thumbnail_generator import generate_thumbnail
             ch_range   = f"Ch.{chapter}"
             thumb_path = generate_thumbnail(panels, scenes_f, title, ch_range, run_id)
             if thumb_path:
@@ -610,11 +650,78 @@ def run_chapter(manhwa, chapter):
     else:
         print(f"  No segments rendered — skipping full upload")
 
-    # ── STEP 8: Summary of Shorts ─────────────────────────────────────────────
-    step(8, "Shorts summary")
-    session = get_or_create_session(title, chapter)
+    # ── STEP 8: Vertical Shorts + TikTok queue ───────────────────────────────
+    step(8, "Vertical Shorts + TikTok queue")
+    session     = get_or_create_session(title, chapter)
     shorts_data = session.get("shorts", [])
-    print(f"  {len(shorts_data)} total Shorts for Ch.{chapter}")
+
+    vertical_clips = []
+
+    if USE_SHOTSTACK and scenes_f and image_paths_f and audio_paths_f:
+        try:
+            from shotstack_renderer import render_shorts_with_shotstack
+            vertical_clips = render_shorts_with_shotstack(
+                scenes       = scenes_f,
+                image_paths  = image_paths_f,
+                audio_paths  = audio_paths_f,
+                run_id       = run_id,
+                manhwa       = manhwa,
+                chapter_number = chapter,
+                srt_paths    = srt_files if srt_files else None,
+            )
+            print(f"  {len(vertical_clips)} vertical short(s) rendered")
+
+            # Generate subtitles for each short if not already done
+            if vertical_clips:
+                try:
+                    from modules.subtitle_generator import generate_srt
+                    for i, clip in enumerate(vertical_clips):
+                        srt_out = clip.replace(".mp4", ".srt")
+                        if not os.path.exists(srt_out) and i < len(audio_paths_f):
+                            generate_srt(audio_paths_f[i], srt_out)
+                except Exception as e:
+                    print(f"  Short subtitle error: {e}")
+
+            # Upload each vertical short to YouTube Shorts
+            for i, clip in enumerate(vertical_clips):
+                narration = scenes_f[i].get("narration", "") if i < len(scenes_f) else ""
+                print(f"  Uploading Short {i+1}/{len(vertical_clips)}...", end=" ", flush=True)
+                try:
+                    short_url, _ = upload_short_clip(
+                        clip, manhwa, chapter,
+                        narration=narration,
+                        short_index=len(shorts_data) + i + 1,
+                    )
+                    shorts_data.append({
+                        "path":        clip,
+                        "youtube_url": short_url or None,
+                        "tiktok_url":  None,
+                    })
+                    print("OK" if short_url else "FAILED")
+                except Exception as e:
+                    print(f"FAILED ({e})")
+
+            update_session(title, chapter, shorts=shorts_data)
+
+        except Exception as e:
+            print(f"  Shotstack Shorts failed: {e}")
+
+    # Add all vertical clips to TikTok queue
+    if vertical_clips:
+        from modules.tiktok_uploader import queue_clips_for_chapter
+        queue_clips_for_chapter(vertical_clips, manhwa, chapter)
+
+    # Final summary
+    print(f"\n  ── Final Summary ──")
+    print(f"  Manhwa  : {title} Ch.{chapter}")
+    print(f"  Scenes  : {len(scenes_f)}")
+    print(f"  Shorts  : {len(shorts_data)} total")
+    print(f"  Vertical: {len(vertical_clips)} Shotstack portrait clip(s)")
+    if srt_files:
+        print(f"  Subtitles: {len(srt_files)} SRT file(s)")
+    lang = session.get("panel_language", "en")
+    if lang and lang != "en":
+        print(f"  Translated from: {lang}")
 
     # ── STEP 9: Advance tracker ───────────────────────────────────────────────
     step(9, "Advancing chapter tracker")

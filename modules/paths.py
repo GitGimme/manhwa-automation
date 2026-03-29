@@ -57,6 +57,7 @@ PANELS_DIR_FLAT = os.path.join(ASSETS_DIR, "panels")
 OUTPUT_DIR_FLAT = os.path.join(ASSETS_DIR, "output")
 MUSIC_DIR       = os.path.join(ASSETS_DIR, "music")
 THUMB_DIR       = os.path.join(ASSETS_DIR, "thumbnails")
+THUMBNAILS_DIR  = os.path.join(ASSETS_DIR, "thumbnails")
 
 # Aliases for backward compatibility
 PANELS_DIR = PANELS_DIR_FLAT

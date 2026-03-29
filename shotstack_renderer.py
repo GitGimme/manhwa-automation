@@ -51,6 +51,46 @@ if os.path.exists(_env_path):
             break
 
 
+def analyze_panel_whitespace(image_path):
+    """
+    Examine the top and bottom 15% of a panel for whitespace.
+    Returns a dict with scroll direction/animation type.
+
+    Results:
+      {"type": "scroll_down"} — top is white, content at bottom
+      {"type": "scroll_up"}   — bottom is white, content at top
+      {"type": "zoom"}        — neither edge is predominantly white
+    """
+    try:
+        from PIL import Image
+        img    = Image.open(image_path).convert("RGB")
+        w, h   = img.size
+        band_h = max(1, int(h * 0.15))
+
+        top_px    = list(img.crop((0, 0, w, band_h)).getdata())
+        bot_px    = list(img.crop((0, h - band_h, w, h)).getdata())
+
+        THRESHOLD = 240
+        top_bright = sum(sum(p) / 3 for p in top_px) / max(1, len(top_px)) > THRESHOLD
+        bot_bright = sum(sum(p) / 3 for p in bot_px) / max(1, len(bot_px)) > THRESHOLD
+
+        if top_bright and not bot_bright:
+            return {"type": "scroll_down"}
+        elif bot_bright and not top_bright:
+            return {"type": "scroll_up"}
+        elif top_bright and bot_bright:
+            return {"type": "scroll_down"}
+        else:
+            return {"type": "zoom"}
+    except Exception:
+        return {"type": "zoom"}
+
+
+def _whitespace_to_effect(anim_type):
+    """Map whitespace analysis type to Shotstack effect name."""
+    return {"scroll_down": "slideDown", "scroll_up": "slideUp"}.get(anim_type, "zoomIn")
+
+
 def transcribe_audio(wav_path, max_chars=800):
     """
     Transcribe a WAV file using Groq Whisper.
@@ -222,14 +262,17 @@ def _get_panel_effect(index, total):
 
 # ── Timeline builder ──────────────────────────────────────────────────────────
 
-def build_timeline(scenes, image_urls, audio_urls, music_url=None):
+def build_timeline(scenes, image_urls, audio_urls, music_url=None,
+                   portrait=False):
     """
     Build Shotstack timeline with:
     - Panels sized to FIT (not crop) so full panel is visible
-    - Subtle pan/zoom effects that don't cut off content
+    - Whitespace-aware scroll/zoom effects
     - Audio synced to panel duration
     - Word-by-word captions on separate track
     - Background music via soundtrack
+
+    portrait=True → 1080x1920 (9:16) output for Shorts.
     """
     video_clips   = []
     audio_clips   = []
@@ -248,9 +291,9 @@ def build_timeline(scenes, image_urls, audio_urls, music_url=None):
 
         narration = scene.get("narration", "")
 
-        # Use smart effect and fit from panel analysis if available
+        # Use whitespace-aware effect (set by render pipeline) or default
         effect = scene.get("effect", "zoomIn")
-        fit    = scene.get("fit", "cover")
+        fit    = scene.get("fit", "cover" if portrait else "cover")
 
         # Panel image with smart pan/zoom based on dimensions
         video_clips.append({
@@ -313,6 +356,11 @@ def build_timeline(scenes, image_urls, audio_urls, music_url=None):
             "volume": 0.10,
         }
 
+    if portrait:
+        size = {"width": 1080, "height": 1920}
+    else:
+        size = {"width": 1920, "height": 1080}
+
     return {
         "timeline": timeline,
         "output": {
@@ -320,10 +368,7 @@ def build_timeline(scenes, image_urls, audio_urls, music_url=None):
             "resolution": "hd",
             "fps":        30,
             "quality":    "low",
-            "size": {
-                "width":  1920,
-                "height": 1080,
-            }
+            "size":       size,
         }
     }
 
@@ -420,6 +465,14 @@ def render_with_shotstack(scenes, image_paths, audio_paths, music_path,
     except Exception as e:
         print(f"[Shotstack] Panel filter skipped: {e}")
 
+    # Apply whitespace analysis to set scroll direction per panel
+    print(f"[Shotstack] Analyzing {len(image_paths)} panels for scroll direction...")
+    for i, (img_path, scene) in enumerate(zip(image_paths, scenes)):
+        if img_path and os.path.exists(img_path) and isinstance(scene, dict):
+            anim           = analyze_panel_whitespace(img_path)
+            scene["effect"] = _whitespace_to_effect(anim["type"])
+            scene["fit"]    = "cover"
+
     # Add duration AND transcription to scenes from audio
     print(f"[Shotstack] Transcribing {len(audio_paths)} audio files for captions...")
     for i, (scene, aud_path) in enumerate(zip(scenes, audio_paths)):
@@ -496,3 +549,110 @@ def render_with_shotstack(scenes, image_paths, audio_paths, music_path,
 
     output_path = os.path.join(OUTPUT_DIR, f"{run_id}_final.mp4")
     return download_video(video_url, output_path)
+
+
+# ── Vertical Shorts renderer ──────────────────────────────────────────────────
+
+def render_shorts_with_shotstack(scenes, image_paths, audio_paths,
+                                 run_id, manhwa, chapter_number,
+                                 srt_paths=None, n_shorts=5):
+    """
+    Render 3-5 vertical (1080x1920) Short clips using Shotstack.
+
+    Picks most dramatic scenes (highest word count in narration),
+    renders each as a separate portrait MP4 with:
+    - Whitespace-aware scroll animation
+    - Scene audio
+    - Subtitle captions from SRT (or word-split from narration)
+    - Duration capped at 59 seconds
+
+    Returns list of local MP4 paths.
+    """
+    if not API_KEY:
+        print("[Shotstack Shorts] ERROR: No API key")
+        return []
+
+    from modules.voice_generator import get_audio_duration
+
+    # Pick 3-5 most dramatic scenes (highest word count)
+    scene_info = []
+    for i, (scene, img, aud) in enumerate(zip(scenes, image_paths, audio_paths)):
+        if not img or not os.path.exists(img):
+            continue
+        if not aud or not os.path.exists(aud):
+            continue
+        words = len(scene.get("narration", "").split())
+        dur   = get_audio_duration(aud)
+        if dur <= 0 or dur > 59:
+            continue
+        scene_info.append({
+            "idx":       i,
+            "scene":     scene,
+            "img_path":  img,
+            "aud_path":  aud,
+            "words":     words,
+            "duration":  dur,
+            "srt_path":  (srt_paths[i] if srt_paths and i < len(srt_paths) else None),
+        })
+
+    if not scene_info:
+        print("[Shotstack Shorts] No eligible scenes")
+        return []
+
+    # Sort by word count desc, take top n_shorts
+    scene_info.sort(key=lambda x: x["words"], reverse=True)
+    selected = scene_info[:max(3, min(n_shorts, len(scene_info)))]
+    print(f"[Shotstack Shorts] Rendering {len(selected)} portrait short(s)...")
+
+    results = []
+
+    for si in selected:
+        i         = si["idx"]
+        scene     = dict(si["scene"])
+        img_path  = si["img_path"]
+        aud_path  = si["aud_path"]
+        duration  = si["duration"]
+
+        # Whitespace analysis
+        anim          = analyze_panel_whitespace(img_path)
+        scene["effect"]   = _whitespace_to_effect(anim["type"])
+        scene["fit"]      = "cover"
+        scene["duration"] = duration
+
+        short_run_id = f"{run_id}_short_{i:03d}"
+        out_path     = os.path.join(OUTPUT_DIR, f"{short_run_id}_portrait.mp4")
+
+        if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+            print(f"[Shotstack Shorts] Scene {i} — cached")
+            results.append(out_path)
+            continue
+
+        print(f"[Shotstack Shorts] Scene {i} — uploading assets...")
+        img_url = upload_to_shotstack(img_path)
+        aud_url = upload_to_shotstack(aud_path)
+        if not img_url or not aud_url:
+            print(f"[Shotstack Shorts] Scene {i} — upload failed, skipping")
+            continue
+
+        timeline = build_timeline(
+            [scene], [img_url], [aud_url],
+            music_url=None, portrait=True,
+        )
+        if not timeline:
+            continue
+
+        render_id = submit_render(timeline)
+        if not render_id:
+            continue
+
+        video_url = poll_render(render_id)
+        if not video_url:
+            continue
+
+        path = download_video(video_url, out_path)
+        if path:
+            print(f"[Shotstack Shorts] Scene {i} → {os.path.basename(path)}")
+            results.append(path)
+
+    print(f"[Shotstack Shorts] {len(results)} portrait short(s) rendered")
+    return results

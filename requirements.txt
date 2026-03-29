@@ -1,52 +1,44 @@
-# ══════════════════════════════════════════════════════════════
-#  Derrion Project — YouTube Automation
-#  Install: pip install -r requirements.txt
-#  Then separately: pip install torch torchvision torchaudio
-# ══════════════════════════════════════════════════════════════
+# ── Core ──────────────────────────────────────────────────────────────────────
+python-dotenv                  # .env file loading
+requests                       # HTTP requests (MangaDex, APIs)
+httpx                          # Async HTTP (Groq SDK)
 
-# ── AI APIs ───────────────────────────────────────────────────
-groq                        # Vision (llama-4-scout) + TTS (Orpheus)
-anthropic                   # Claude Sonnet — script generation + thumbnail
+# ── AI / LLM ──────────────────────────────────────────────────────────────────
+anthropic                      # Claude API (script generation, vision)
+groq                           # Groq API (llama vision, TTS, Whisper)
+openai                         # OpenAI SDK (optional fallback)
 
-# ── Google / YouTube ──────────────────────────────────────────
-google-api-python-client    # YouTube Data API v3
-google-auth-httplib2        # Google auth transport
-google-auth-oauthlib        # OAuth2 flow for YouTube upload
+# ── Image Processing ──────────────────────────────────────────────────────────
+Pillow                         # PIL image editing (thumbnails, bubble translation)
+numpy                          # Array operations (MoviePy frames)
 
-# ── Image / Thumbnail ─────────────────────────────────────────
-Pillow                      # Thumbnail generation
-opencv-python               # Focal point detection (face/body/saliency)
-numpy                       # Array ops
+# ── Video / Audio ─────────────────────────────────────────────────────────────
+moviepy==1.0.3                 # Video assembly (fallback renderer)
+ffmpeg-python                  # FFmpeg Python bindings
+yt-dlp                         # YouTube Audio Library music download
 
-# ── Audio / TTS ───────────────────────────────────────────────
-kokoro                      # Local TTS fallback (requires torch)
-soundfile                   # WAV I/O for Kokoro
-pyttsx3                     # Offline TTS fallback
-pywin32                     # Windows COM for pyttsx3 threading (Windows only)
+# ── SSH / Remote Rendering ────────────────────────────────────────────────────
+paramiko                       # SSH/SCP to IONOS VPS
 
-# ── HTTP / Networking ─────────────────────────────────────────
-requests                    # MangaDex API, Freesound, general HTTP
-paramiko                    # SSH/SCP for IONOS VPS renderer
+# ── Google APIs ───────────────────────────────────────────────────────────────
+google-api-python-client       # YouTube Data API v3, Drive API
+google-auth-httplib2           # Google auth HTTP transport
+google-auth-oauthlib           # Google OAuth 2.0 flow
 
-# ── Spreadsheet ───────────────────────────────────────────────
-openpyxl                    # manhwa_log.xlsx logging
+# ── Shotstack ─────────────────────────────────────────────────────────────────
+shotstack-sdk                  # Shotstack video rendering API
 
-# ── Environment ───────────────────────────────────────────────
-python-dotenv               # Loads config/.env
+# ── Spreadsheet / Logging ─────────────────────────────────────────────────────
+openpyxl                       # manhwa_log.xlsx run logging
 
-# ── Trend Detection ───────────────────────────────────────────
-pytrends                    # Google Trends topic generator
+# ── Networking ────────────────────────────────────────────────────────────────
+paramiko                       # SSH (listed above, pip deduplicates)
 
-# ══════════════════════════════════════════════════════════════
-#  PyTorch — install MANUALLY after the above, do not uncomment
-#  CPU only (laptop / R730xd without GPU):
-#    pip install torch torchvision torchaudio
-#  CUDA (if you add a GPU later):
-#    pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
-# ══════════════════════════════════════════════════════════════
+# ── Utilities ─────────────────────────────────────────────────────────────────
+tqdm                           # Progress bars
+python-dateutil                # Date parsing for scheduling
+pytz                           # Timezone handling for YouTube scheduling
 
-# ── When on R730xd — swap APIs for local Ollama (free, no limits)
-#  pip install ollama
-#  ollama pull llama3.1:70b
-#  ollama pull llama3.2-vision
-# ══════════════════════════════════════════════════════════════
+# ── Optional / TikTok (future) ────────────────────────────────────────────────
+# TikTok API SDK — add when API access is obtained
+# tiktokapipy

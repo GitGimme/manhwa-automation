@@ -445,35 +445,61 @@ def cut_energy_clips(video_path, audio_paths, out_dir, run_id,
 
 def upload_short_clip(video_path, manhwa, chapter, narration="", short_index=1):
     """
-    Upload a 30-second clip as a public YouTube Short.
-    Generates a hook from the narration for the title.
+    Upload a vertical 1080x1920 clip as a public YouTube Short.
+    Video must already be 1080x1920 before calling this function.
 
     Returns (url, video_id) or (None, None).
     """
     try:
         youtube = _get_youtube_service()
         hook    = _extract_hook(narration)
-        if hook:
-            title = f"{hook} — {manhwa['title']} Ch.{chapter} #Shorts"
-        else:
-            title = f"{manhwa['title']} Ch.{chapter} Recap #{short_index} #Shorts"
+        title   = (
+            f"{hook} #Shorts #Manhwa #{manhwa['title'].replace(' ', '')}"
+            if hook else
+            f"{manhwa['title']} Ch.{chapter} Recap #{short_index} #Shorts #Manhwa"
+        )
         title = title[:100]
 
         description = (
             f"📖 {manhwa['title']} Chapter {chapter} — recap clip\n\n"
             f"Watch the full deep dive on our channel!\n\n"
             f"#manhwa #shorts #{manhwa['title'].replace(' ', '')} "
-            f"#webtoon #anime #manhwarecap #fyp #viral #storytime"
+            f"#webtoon #anime #manhwarecap #fyp #viral"
         )
         tags = [
-            manhwa["title"], "manhwa", "shorts", "youtubeshorts", "webtoon",
-            "manhwa recap", "anime", f"{manhwa['title']} chapter {chapter}",
-            "manhwa shorts", "korean manhwa", "fyp", "viral",
+            "shorts", "manhwa", "anime", "recap",
+            manhwa["title"], "fyp", "viral",
+            "manhwarecap", "webtoon", "korean manhwa",
         ]
-        return _do_upload(
-            youtube, video_path, title, description, tags,
-            is_short=True, privacy="public",
+
+        status_body = {
+            "privacyStatus":           "public",
+            "selfDeclaredMadeForKids": False,
+        }
+        body = {
+            "snippet": {
+                "title":       title,
+                "description": description,
+                "tags":        tags,
+                "categoryId":  "22",
+            },
+            "status": status_body,
+        }
+        media   = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True)
+        request = youtube.videos().insert(
+            part="snippet,status", body=body, media_body=media
         )
+        print(f"[YouTube] Uploading Short: {title}")
+        response = None
+        while response is None:
+            status, response = request.next_chunk()
+            if status:
+                print(f"[YouTube] Progress: {int(status.progress() * 100)}%")
+
+        video_id = response.get("id")
+        url      = f"https://www.youtube.com/shorts/{video_id}"
+        print(f"[YouTube] Short uploaded: {url}")
+        return url, video_id
 
     except Exception as e:
         print(f"[YouTube] Short clip {short_index} upload failed: {e}")

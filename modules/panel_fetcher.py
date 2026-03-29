@@ -1,13 +1,20 @@
 """
 panel_fetcher.py
-Fetches ALL panels for a manhwa chapter via MangaDex API.
-Accepts a manhwa dict (with optional mangadex_id) or a plain title string.
+Fetches ALL panels for a manhwa chapter via MangaDex API,
+then translates speech bubbles (if non-English) and splits tall panels.
+
+Pipeline after download:
+  1. Detect language from MangaDex API response
+  2. Translate speech bubbles via Groq vision (if not English)
+  3. Split very tall panels (aspect ratio < 0.3) into 1080px crops
+  4. Return clean English panel list + detected language string
 
 Key behavior:
   - Fetches EVERY translation of the target chapter number (no language filter)
   - Paginates exhaustively through all results — no 20-item cap
   - Picks the version with the MOST pages every time
   - Caches locally; auto-clears bad caches < 10 panels
+  - Translation cached — _en.png files skipped on re-run
 """
 
 import os
@@ -42,13 +49,28 @@ def _get(url, params=None, timeout=20):
 
 
 def _load_cache(ch_dir):
+    """
+    Load cached panels, preferring translated versions (_en.png / crop files).
+    Returns empty list if directory doesn't exist.
+    """
     if not os.path.exists(ch_dir):
         return []
+
+    all_files = sorted(f for f in os.listdir(ch_dir)
+                       if os.path.getsize(os.path.join(ch_dir, f)) > 500)
+
+    # Prefer processed (translated/cropped) panels
+    en_pattern  = re.compile(r"^panel_\d+.*_en\.png$")
+    en_files    = sorted([
+        os.path.join(ch_dir, f) for f in all_files if en_pattern.match(f)
+    ])
+    if en_files:
+        return en_files
+
+    # Fall back to raw panels
+    raw_pattern = re.compile(r"^panel_\d+\.")
     return sorted([
-        os.path.join(ch_dir, f)
-        for f in os.listdir(ch_dir)
-        if re.match(r"panel_\d+\.", f)
-        and os.path.getsize(os.path.join(ch_dir, f)) > 500
+        os.path.join(ch_dir, f) for f in all_files if raw_pattern.match(f)
     ])
 
 
@@ -83,11 +105,7 @@ def _find_best_chapter(manga_id, chapter_number, title):
     """
     Exhaustively fetch EVERY translation of the target chapter number
     across ALL languages, then return the one with the most pages.
-
-    Steps:
-      1. Try common number formats ("1", "1.0", "01") — paginate ALL results
-      2. If nothing found, scan every chapter in the manga and fuzzy-match
-      3. Last resort: positional index
+    Also returns the detected language code.
     """
     ch_int  = int(chapter_number)
     formats = list(dict.fromkeys([str(ch_int), str(float(ch_int)), f"{ch_int:02d}"]))
@@ -105,7 +123,6 @@ def _find_best_chapter(manga_id, chapter_number, title):
             print(f"  → {len(results)} translation(s) found for format '{fmt}'")
 
     if all_candidates:
-        # Deduplicate by chapter ID
         seen, unique = set(), []
         for ch in all_candidates:
             if ch["id"] not in seen:
@@ -114,10 +131,10 @@ def _find_best_chapter(manga_id, chapter_number, title):
 
         best  = max(unique, key=lambda c: c.get("attributes", {}).get("pages", 0))
         pages = best["attributes"].get("pages", "?")
-        lang  = best["attributes"].get("translatedLanguage", "?")
+        lang  = best["attributes"].get("translatedLanguage", "en")
         print(f"[PanelFetcher] ✅ Best version: {pages} pages [{lang}] "
               f"(chose from {len(unique)} total translations)")
-        return best
+        return best, lang
 
     # Fallback: scan every chapter in the manga
     print(f"[PanelFetcher] No exact match — scanning ALL chapters in manga...")
@@ -140,15 +157,15 @@ def _find_best_chapter(manga_id, chapter_number, title):
     if fuzzy:
         best  = max(fuzzy, key=lambda c: c.get("attributes", {}).get("pages", 0))
         pages = best["attributes"].get("pages", "?")
-        lang  = best["attributes"].get("translatedLanguage", "?")
+        lang  = best["attributes"].get("translatedLanguage", "en")
         print(f"[PanelFetcher] ✅ Fuzzy match: {pages} pages [{lang}]")
-        return best
+        return best, lang
 
-    # Absolute last resort: index position
     idx = max(0, ch_int - 1)
     ch  = all_chapters[idx] if idx < len(all_chapters) else all_chapters[0]
+    lang = ch["attributes"].get("translatedLanguage", "en")
     print(f"[PanelFetcher] ⚠️  Index fallback: ch='{ch['attributes'].get('chapter','?')}'")
-    return ch
+    return ch, lang
 
 
 def _download_panels(chapter_id, ch_dir):
@@ -198,11 +215,32 @@ def _download_panels(chapter_id, ch_dir):
     return sorted(local_paths)
 
 
+def _apply_translation_and_split(raw_panels, language, ch_dir):
+    """
+    Translate panels (if not English) then split tall panels into crops.
+    Returns final list of panel paths.
+    """
+    from modules.bubble_translator import translate_panels, split_tall_panels
+
+    if language != "en":
+        print(f"[Panels] Language: {language} — running translation...")
+        panels = translate_panels(raw_panels, language)
+    else:
+        print(f"[Panels] Language: English — skipping translation")
+        panels = raw_panels
+
+    panels = split_tall_panels(panels)
+    return panels
+
+
 def fetch_chapter_panels(manhwa_title_or_dict, chapter_number):
     """
     Main entry point.
     Pass a manhwa dict (uses mangadex_id directly) or a plain title string.
-    Returns sorted list of local panel image paths.
+
+    Returns (panel_paths, language_code):
+      panel_paths   — sorted list of local panel image paths (English-ready)
+      language_code — detected language, e.g. "en", "pt-br"
     """
     if isinstance(manhwa_title_or_dict, dict):
         manhwa_title = manhwa_title_or_dict["title"]
@@ -216,8 +254,11 @@ def fetch_chapter_panels(manhwa_title_or_dict, chapter_number):
 
     cached = _load_cache(ch_dir)
     if cached and len(cached) >= 10:
+        # Determine cached language from session (may be unknown here; assume processed)
         print(f"[PanelFetcher] ✅ {len(cached)} cached panels — {manhwa_title} Ch.{chapter_number}")
-        return cached
+        # Infer language: if _en.png files exist, chapter was non-English
+        lang = "pt-br" if any("_en.png" in p for p in cached) else "en"
+        return cached, lang
     elif cached:
         print(f"[PanelFetcher] ⚠️  Only {len(cached)} panels cached — clearing and re-fetching...")
         import shutil
@@ -233,20 +274,26 @@ def fetch_chapter_panels(manhwa_title_or_dict, chapter_number):
             manga_id, found = _find_manga_id(manhwa_title)
             print(f"[PanelFetcher] Found: '{found}' ({manga_id[:8]}...)")
 
-        chapter    = _find_best_chapter(manga_id, chapter_number, manhwa_title)
-        chapter_id = chapter["id"]
-        panels     = _download_panels(chapter_id, ch_dir)
+        chapter, language = _find_best_chapter(manga_id, chapter_number, manhwa_title)
+        chapter_id        = chapter["id"]
 
-        if not panels:
+        raw_panels = _download_panels(chapter_id, ch_dir)
+        if not raw_panels:
             raise ValueError("No panels downloaded")
 
-        print(f"[PanelFetcher] ✅ {len(panels)} panels ready")
-        return panels
+        panels = _apply_translation_and_split(raw_panels, language, ch_dir)
+
+        if not panels:
+            raise ValueError("No panels after processing")
+
+        print(f"[PanelFetcher] ✅ {len(panels)} panels ready [{language}]")
+        return panels, language
 
     except Exception as e:
         print(f"[PanelFetcher] ❌ Error: {e}")
         partial = _load_cache(ch_dir)
         if partial:
             print(f"[PanelFetcher] ⚠️  Returning {len(partial)} partial panels")
-            return partial
-        return []
+            lang = "pt-br" if any("_en.png" in p for p in partial) else "en"
+            return partial, lang
+        return [], "en"

@@ -6,7 +6,8 @@ what has been done and what still needs to happen.
 
 Session states:
   pending    — nothing started
-  panels     — panels downloaded
+  panels     — panels downloaded (raw)
+  translated — panels translated to English (or confirmed English)
   scripts    — scripts generated
   audio      — all audio generated
   video      — video rendered
@@ -68,7 +69,7 @@ except ImportError:
         ensure_chapter_dirs, safe_name, SESSIONS_DIR
     )
 
-STATES = ["pending", "panels", "scripts", "audio", "video", "uploaded", "done"]
+STATES = ["pending", "panels", "translated", "scripts", "audio", "video", "uploaded", "done"]
 
 
 # ── Load / Save ───────────────────────────────────────────────────────────────
@@ -121,6 +122,10 @@ def new_session(manhwa_title, chapter):
         # ── shorts tracking ───────────────────────────────────────────────────
         "shorts": [],
         # Each entry: {path, youtube_url, tiktok_url}
+        # ── translation tracking ──────────────────────────────────────────────
+        "panel_language":           None,
+        "panels_translated":        False,
+        "translation_completed_at": None,
         # ── timestamps ────────────────────────────────────────────────────────
         "upload_started_at":    None,
         "upload_completed_at":  None,
@@ -181,13 +186,14 @@ def get_all_sessions(manhwa_title):
 def print_dashboard(manhwa_queue):
     """Print full status dashboard for all manhwa."""
     STATE_ICONS = {
-        "pending":  "⏳",
-        "panels":   "🖼 ",
-        "scripts":  "📝",
-        "audio":    "🔊",
-        "video":    "🎬",
-        "uploaded": "📤",
-        "done":     "✅",
+        "pending":    "⏳",
+        "panels":     "🖼 ",
+        "translated": "🌐",
+        "scripts":    "📝",
+        "audio":      "🔊",
+        "video":      "🎬",
+        "uploaded":   "📤",
+        "done":       "✅",
     }
 
     print("\n" + "═" * 64)
