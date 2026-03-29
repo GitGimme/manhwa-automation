@@ -9,8 +9,21 @@ groq                           # Groq API (llama vision, TTS, Whisper)
 openai                         # OpenAI SDK (optional fallback)
 
 # ── Image Processing ──────────────────────────────────────────────────────────
-Pillow                         # PIL image editing (thumbnails, bubble translation)
+Pillow                         # PIL image editing (thumbnails, bubble translation fallback)
 numpy                          # Array operations (MoviePy frames)
+
+# ── Manga bubble translation (PRIMARY) ────────────────────────────────────────
+# manga-image-translator is NOT on PyPI. Install from GitHub:
+#
+#   git clone https://github.com/zyddnys/manga-image-translator
+#   cd manga-image-translator
+#   pip install -r requirements.txt
+#   pip install -e .
+#
+# Requires: torch (CPU or CUDA), transformers, opencv-python, etc.
+# See: https://github.com/zyddnys/manga-image-translator#installation
+#
+# Without it the pipeline falls back to PIL + Groq vision (works but less accurate).
 
 # ── Video / Audio ─────────────────────────────────────────────────────────────
 moviepy==1.0.3                 # Video assembly (fallback renderer)

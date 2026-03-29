@@ -1,22 +1,33 @@
 """
 bubble_translator.py
-Detects and translates every piece of text in manga/manhwa panels using Groq vision.
+Translates manga/manhwa speech bubbles using manga-image-translator.
 
-Text handling by type:
-  speech_bubble / thought_bubble / narration:
-    → white-fill box, 2px gray border, centered English text at max fitting size
-  sfx / title (decorative/stylized):
-    → white-fill box only — erased so it doesn't distract; narration covers content
+PRIMARY — manga-image-translator (GitHub):
+  Install once:
+    pip install git+https://github.com/zyddnys/manga-image-translator.git
+  Or clone and run setup:
+    git clone https://github.com/zyddnys/manga-image-translator
+    cd manga-image-translator && pip install -e .
 
-Font is maximised: starts at min(box_w, box_h)//3 and shrinks until wrapped text fits.
+  Invoked via subprocess CLI:
+    python -m manga_translator --target-lang ENG \\
+        --input-files panel.jpg --dest panel_en.png
+
+FALLBACK — PIL manual approach (used when manga-image-translator is not installed):
+  Calls Groq vision to locate bubbles, then erases + rewrites text with PIL.
+  Covers speech_bubble / thought_bubble / narration (translated) and
+  sfx / title (erased, not replaced).
+
 Cached per panel — skips if _en.png already exists.
-
-Panel splitting: scale-to-1080px-wide approach (see split_tall_panels).
+Also handles tall panel scaling (see split_tall_panels).
 """
 
 import os
 import json
 import base64
+import subprocess
+import shutil
+import tempfile
 from PIL import Image, ImageDraw, ImageFont
 from dotenv import load_dotenv
 
@@ -29,8 +40,8 @@ FONT_PATH = os.path.join(
     "assets", "Roboto-Bold.ttf"
 )
 
-INNER_PAD    = 5    # px padding inside bubble before text begins
-BORDER_COLOR = (160, 160, 160)   # light gray border on translated bubbles
+INNER_PAD    = 5
+BORDER_COLOR = (160, 160, 160)
 BORDER_WIDTH = 2
 
 LANG_NAMES = {
@@ -46,13 +57,104 @@ LANG_NAMES = {
     "tr":    "Turkish",
 }
 
-ERASE_TYPES   = {"sfx", "title"}        # erase only, no replacement text
+ERASE_TYPES   = {"sfx", "title"}
 REPLACE_TYPES = {"speech_bubble", "thought_bubble", "narration"}
 
 
 def _lang_display(code):
     return LANG_NAMES.get(code, code)
 
+
+# ── manga-image-translator (primary) ─────────────────────────────────────────
+
+def _mit_available():
+    """Return True if manga_translator CLI module is importable."""
+    try:
+        result = subprocess.run(
+            ["python3", "-c", "import manga_translator"],
+            capture_output=True, timeout=10,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def _translate_with_mit(image_path, en_path):
+    """
+    Run manga-image-translator via subprocess CLI.
+    Writes the result directly to en_path.
+    Returns True on success, False on failure.
+
+    CLI usage:
+        python3 -m manga_translator \\
+            --target-lang ENG \\
+            --input-files <image_path> \\
+            --dest <en_path> \\
+            --translator google \\
+            --detector default \\
+            --no-cuda
+    """
+    # manga-image-translator writes output next to input by default;
+    # use a temp dir so we control the output filename.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        # Copy input into temp dir so output lands alongside it
+        tmp_in = os.path.join(tmp_dir, os.path.basename(image_path))
+        shutil.copy2(image_path, tmp_in)
+
+        cmd = [
+            "python3", "-m", "manga_translator",
+            "--target-lang", "ENG",
+            "--input-files", tmp_in,
+            "--translator", "google",
+            "--detector", "default",
+            "--no-cuda",
+            "--verbose",
+        ]
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                cwd=tmp_dir,
+            )
+        except subprocess.TimeoutExpired:
+            print("  [BubbleTranslator] manga-image-translator timed out")
+            return False
+        except Exception as e:
+            print(f"  [BubbleTranslator] manga-image-translator error: {e}")
+            return False
+
+        if result.returncode != 0:
+            print(f"  [BubbleTranslator] manga-image-translator failed "
+                  f"(exit {result.returncode})")
+            if result.stderr:
+                print(f"    stderr: {result.stderr[-300:]}")
+            return False
+
+        # Find the output file — MIT typically writes <name>_translated.<ext>
+        # or places it in a translated/ subdirectory
+        candidates = []
+        for root, _, files in os.walk(tmp_dir):
+            for f in files:
+                fp = os.path.join(root, f)
+                if fp == tmp_in:
+                    continue
+                if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    candidates.append(fp)
+
+        if not candidates:
+            print("  [BubbleTranslator] manga-image-translator produced no output file")
+            return False
+
+        # Pick the largest output file (most likely the translated panel)
+        best = max(candidates, key=lambda p: os.path.getsize(p))
+        shutil.copy2(best, en_path)
+        return True
+
+
+# ── PIL fallback ──────────────────────────────────────────────────────────────
 
 def _image_to_base64(path):
     with open(path, "rb") as f:
@@ -65,8 +167,6 @@ def _mime(path):
             ".png": "image/png",  ".webp": "image/webp"}.get(ext, "image/jpeg")
 
 
-# ── Font helpers ──────────────────────────────────────────────────────────────
-
 def _font(size):
     size = max(8, int(size))
     try:
@@ -78,7 +178,6 @@ def _font(size):
 
 
 def _line_h(font):
-    """Pixel height of one text line (ascent + descent + 2px leading)."""
     try:
         a, d = font.getmetrics()
         return a + d + 2
@@ -87,7 +186,6 @@ def _line_h(font):
 
 
 def _line_w(font, text):
-    """Pixel width of a single text string."""
     try:
         bb = font.getbbox(text)
         return bb[2] - bb[0]
@@ -99,7 +197,6 @@ def _line_w(font, text):
 
 
 def _wrap(text, font, max_px):
-    """Word-wrap text so every line fits within max_px. Returns list of lines."""
     words, lines, cur = text.split(), [], []
     for word in words:
         trial = " ".join(cur + [word])
@@ -114,59 +211,47 @@ def _wrap(text, font, max_px):
 
 
 def _best_fit(text, box_w, box_h):
-    """
-    Return the largest (font, lines, line_height) where word-wrapped text
-    fits inside box_w × box_h (already inset by INNER_PAD).
-    Start size = min(box_w, box_h) // 3, never less than 8.
-    """
+    """Largest font where wrapped text fits inside box, with INNER_PAD inset."""
     inner_w = max(1, box_w - INNER_PAD * 2)
     inner_h = max(1, box_h - INNER_PAD * 2)
     start   = max(8, min(box_w, box_h) // 3)
-
     for size in range(start, 7, -1):
         f       = _font(size)
         lh      = _line_h(f)
         wrapped = _wrap(text, f, inner_w)
         if len(wrapped) * lh <= inner_h:
             return f, wrapped, lh, inner_w, inner_h
-
-    # Fallback: use size 8, ignore overflow
     f       = _font(8)
     lh      = _line_h(f)
     wrapped = _wrap(text, f, inner_w)
     return f, wrapped, lh, inner_w, inner_h
 
 
-def _draw_text_centered(draw, x1, y1, box_w, box_h, text, font, wrapped, lh,
-                        inner_w, inner_h):
-    """Draw word-wrapped text centred inside the bubble bounding box."""
+def _draw_centered(draw, x1, y1, box_w, box_h, text, font, wrapped, lh,
+                   inner_w, inner_h):
     block_h = len(wrapped) * lh
-    start_y = y1 + INNER_PAD + max(0, (inner_h - block_h) // 2)
-
+    cur_y   = y1 + INNER_PAD + max(0, (inner_h - block_h) // 2)
     for line in wrapped:
         lw    = _line_w(font, line)
         pos_x = x1 + INNER_PAD + max(0, (inner_w - lw) // 2)
-        draw.text((pos_x, start_y), line, fill="black", font=font)
-        start_y += lh
+        draw.text((pos_x, cur_y), line, fill="black", font=font)
+        cur_y += lh
 
-
-# ── Vision prompt ─────────────────────────────────────────────────────────────
 
 PROMPT_TMPL = """\
 Find EVERY piece of text visible in this manga/manhwa panel. It is written in {lang}.
 
 Include ALL of the following:
-  - Speech bubbles (oval or round containers with character dialogue)
+  - Speech bubbles (oval or round containers with dialogue)
   - Thought bubbles (cloud-shaped containers)
-  - Rectangular narration boxes (story captions)
-  - Large stylized title or name text overlaid on the panel (e.g. character names, chapter titles)
-  - Sound effects / onomatopoeia (e.g. BOOM, CRASH, 쾅)
-  - Any other text anywhere in the image
+  - Rectangular narration boxes
+  - Large stylized title or name text overlaid on the panel
+  - Sound effects / onomatopoeia
 
 Return a JSON array — one object per text element:
 [
   {{
-    "original_text": "exact original text in {lang}",
+    "original_text": "exact text in {lang}",
     "english_text":  "English translation (empty string for sfx/title)",
     "text_type":     "speech_bubble|thought_bubble|narration|sfx|title",
     "x_pct":  12.5,
@@ -177,46 +262,33 @@ Return a JSON array — one object per text element:
 ]
 
 Coordinate rules:
-  x_pct / y_pct = top-left corner of the text element as % of image width/height
-  w_pct / h_pct = width/height of the text bounding box as % of image width/height
-  Make each bounding box TIGHT around its text — do NOT use the whole panel size.
+  x_pct / y_pct = top-left corner as % of image width/height
+  w_pct / h_pct = width/height of the text element as % of image dimensions
+  Bounding boxes must be TIGHT around each text element.
 
 Translation rules:
-  speech_bubble, thought_bubble, narration → provide full English translation in english_text
+  speech_bubble, thought_bubble, narration → provide full English translation
   sfx, title → set english_text to "" (we erase these without replacement)
 
-Be thorough — do not skip any text, no matter how small or decorative.
-Return ONLY the JSON array. No explanation, no markdown."""
+Be thorough — do not skip any text.
+Return ONLY the JSON array. No explanation."""
 
 
-# ── Core translate ────────────────────────────────────────────────────────────
-
-def translate_panel(image_path, language):
+def _translate_with_pil(image_path, en_path, language):
     """
-    Find and translate every text element in one panel.
-    - Bubbles/narration: white fill → gray border → centred English text
-    - SFX/title: white fill only (erased, not replaced)
-
-    Returns _en.png path (new or cached), or original path if nothing modified.
+    Fallback: Groq vision locates bubbles, PIL erases and rewrites text.
+    Returns True if the image was modified and saved to en_path.
     """
-    base    = os.path.splitext(image_path)[0]
-    en_path = base + "_en.png"
-
-    if os.path.exists(en_path) and os.path.getsize(en_path) > 500:
-        return en_path
-
     if not GROQ_API_KEY:
-        return image_path
+        return False
 
     prompt = PROMPT_TMPL.format(lang=_lang_display(language))
 
-    # ── Call Groq vision ──────────────────────────────────────────────────────
     try:
         from groq import Groq
         client  = Groq(api_key=GROQ_API_KEY)
         img_b64 = _image_to_base64(image_path)
         mime    = _mime(image_path)
-
         resp = client.chat.completions.create(
             model="meta-llama/llama-4-scout-17b-16e-instruct",
             messages=[{
@@ -232,22 +304,19 @@ def translate_panel(image_path, language):
         )
         raw = resp.choices[0].message.content.strip()
     except Exception as e:
-        print(f"  [BubbleTranslator] API error: {e}")
-        return image_path
+        print(f"  [BubbleTranslator/PIL] API error: {e}")
+        return False
 
-    # ── Parse JSON ────────────────────────────────────────────────────────────
     try:
-        s       = raw.find("[")
-        e_      = raw.rfind("]") + 1
+        s        = raw.find("[")
+        e_       = raw.rfind("]") + 1
         elements = json.loads(raw[s:e_]) if s >= 0 and e_ > s else []
     except (json.JSONDecodeError, ValueError):
-        print(f"  [BubbleTranslator] JSON parse failed — skipping")
-        return image_path
+        return False
 
     if not elements:
-        return image_path
+        return False
 
-    # ── Draw onto image ───────────────────────────────────────────────────────
     try:
         img      = Image.open(image_path).convert("RGB")
         iw, ih   = img.size
@@ -258,65 +327,91 @@ def translate_panel(image_path, language):
             try:
                 ttype   = str(el.get("text_type", "speech_bubble")).lower().strip()
                 english = str(el.get("english_text", "")).strip()
+                x_pct   = float(el.get("x_pct", 0))
+                y_pct   = float(el.get("y_pct", 0))
+                w_pct   = float(el.get("w_pct", 0))
+                h_pct   = float(el.get("h_pct", 0))
 
-                x_pct = float(el.get("x_pct", 0))
-                y_pct = float(el.get("y_pct", 0))
-                w_pct = float(el.get("w_pct", 0))
-                h_pct = float(el.get("h_pct", 0))
-
-                # Reject implausible boxes (< 1% or > 98% of image)
                 if w_pct < 1 or h_pct < 1 or w_pct > 98 or h_pct > 98:
                     continue
 
-                # Convert % → pixels
                 x1 = max(0,  int(x_pct / 100 * iw))
                 y1 = max(0,  int(y_pct / 100 * ih))
                 x2 = min(iw, int((x_pct + w_pct) / 100 * iw))
                 y2 = min(ih, int((y_pct + h_pct) / 100 * ih))
-
-                bw = x2 - x1
-                bh = y2 - y1
+                bw, bh = x2 - x1, y2 - y1
                 if bw < 8 or bh < 8:
                     continue
 
-                # Step 1 — always erase with white fill
                 draw.rectangle([x1, y1, x2, y2], fill="white")
                 modified = True
 
                 if ttype in ERASE_TYPES or not english:
-                    # SFX / title — erase only, no text replacement
                     continue
 
-                # Step 2 — gray border to look like a clean bubble
                 draw.rectangle([x1, y1, x2, y2],
                                 outline=BORDER_COLOR, width=BORDER_WIDTH)
-
-                # Step 3 — find largest fitting font and draw text centred
-                f, wrapped, lh, inner_w, inner_h = _best_fit(english, bw, bh)
-                _draw_text_centered(draw, x1, y1, bw, bh,
-                                    english, f, wrapped, lh, inner_w, inner_h)
+                f, wrapped, lh, iw_, ih_ = _best_fit(english, bw, bh)
+                _draw_centered(draw, x1, y1, bw, bh,
+                                english, f, wrapped, lh, iw_, ih_)
 
             except Exception as ex:
-                print(f"  [BubbleTranslator] Element error: {ex}")
+                print(f"  [BubbleTranslator/PIL] Draw error: {ex}")
                 continue
 
         if not modified:
-            return image_path
+            return False
 
         img.save(en_path, "PNG")
-        return en_path
+        return True
 
     except Exception as ex:
-        print(f"  [BubbleTranslator] Image error: {ex}")
-        return image_path
+        print(f"  [BubbleTranslator/PIL] Image error: {ex}")
+        return False
 
 
-# ── Batch helpers ─────────────────────────────────────────────────────────────
+# ── Public API ────────────────────────────────────────────────────────────────
+
+# Detect once at import time so we don't shell out on every panel
+_MIT_AVAILABLE = _mit_available()
+if _MIT_AVAILABLE:
+    print("[BubbleTranslator] manga-image-translator detected — using as primary")
+else:
+    print("[BubbleTranslator] manga-image-translator not found — using PIL/Groq fallback")
+
+
+def translate_panel(image_path, language):
+    """
+    Translate one panel. Tries manga-image-translator first, falls back to PIL.
+    Returns _en.png path (new or cached), or original path if nothing changed.
+    """
+    base    = os.path.splitext(image_path)[0]
+    en_path = base + "_en.png"
+
+    if os.path.exists(en_path) and os.path.getsize(en_path) > 500:
+        return en_path
+
+    # Primary: manga-image-translator
+    if _MIT_AVAILABLE:
+        print(f"  [BubbleTranslator] MIT...", end=" ", flush=True)
+        ok = _translate_with_mit(image_path, en_path)
+        if ok and os.path.exists(en_path) and os.path.getsize(en_path) > 500:
+            print("done")
+            return en_path
+        print("fell back to PIL")
+
+    # Fallback: PIL + Groq vision
+    ok = _translate_with_pil(image_path, en_path, language)
+    if ok and os.path.exists(en_path) and os.path.getsize(en_path) > 500:
+        return en_path
+
+    return image_path
+
 
 def translate_panels(panel_paths, language):
     """
     Translate all panels in a chapter (cached per panel).
-    Returns list of paths — _en.png where modified, original otherwise.
+    Returns list of paths — _en.png where translated, original otherwise.
     """
     result = []
     for i, path in enumerate(panel_paths):
@@ -335,13 +430,13 @@ def translate_panels(panel_paths, language):
     return result
 
 
+# ── Tall panel scaling ────────────────────────────────────────────────────────
+
 def split_tall_panels(panel_paths):
     """
     Handle very tall panels (aspect ratio < 0.3) by scaling to 1080 px wide
     and keeping the full height as ONE image. Shotstack scrolls through it.
-
-    Only splits into 2 pieces if the scaled height exceeds 15 000 px (with 30% overlap).
-    This replaces the old crop-into-many-pieces approach.
+    Only splits into 2 pieces (30% overlap) if scaled height > 15 000 px.
     """
     result = []
     for path in panel_paths:
@@ -350,17 +445,15 @@ def split_tall_panels(panel_paths):
                 pw, ph = chk.size
 
             if ph == 0 or (pw / ph) >= 0.3:
-                # Normal panel — keep as-is
                 result.append(path)
                 continue
 
-            # Scale to 1080 px wide, preserve aspect ratio
-            new_w  = 1080
-            new_h  = int(ph * (new_w / pw))
-            base   = os.path.splitext(path)[0]
-            tag    = "_scaled_en" if base.endswith("_en") else "_scaled"
-            out    = base.rstrip("_en") + tag + ".png" if base.endswith("_en") \
-                     else base + tag + ".png"
+            new_w = 1080
+            new_h = int(ph * (new_w / pw))
+            base  = os.path.splitext(path)[0]
+            tag   = "_scaled_en" if base.endswith("_en") else "_scaled"
+            out   = (base.rstrip("_en") + tag + ".png" if base.endswith("_en")
+                     else base + tag + ".png")
 
             img    = Image.open(path)
             scaled = img.resize((new_w, new_h), Image.LANCZOS)
@@ -374,7 +467,6 @@ def split_tall_panels(panel_paths):
             if new_h <= 15_000:
                 result.append(out)
             else:
-                # Extremely tall — split into exactly 2 with 30% overlap
                 parts = _split_two(out, new_w, new_h)
                 result.extend(parts)
                 print(f"  [PanelSplit] Extremely tall → split into 2 parts")
@@ -387,18 +479,15 @@ def split_tall_panels(panel_paths):
 
 
 def _split_two(image_path, pw, ph):
-    """Split an extremely tall image into 2 halves with 30% overlap."""
-    overlap = int(ph * 0.15)          # each half extends 15% past centre
+    """Split extremely tall image into 2 halves with 30% overlap."""
+    overlap = int(ph * 0.15)
     mid     = ph // 2
     base    = os.path.splitext(image_path)[0]
-
-    img = Image.open(image_path)
-    p1  = img.crop((0, 0,           pw, mid + overlap))
-    p2  = img.crop((0, mid - overlap, pw, ph))
+    img     = Image.open(image_path)
+    p1      = img.crop((0, 0,            pw, mid + overlap))
+    p2      = img.crop((0, mid - overlap, pw, ph))
     img.close()
-
-    o1 = base + "_part1.png"
-    o2 = base + "_part2.png"
+    o1, o2  = base + "_part1.png", base + "_part2.png"
     p1.save(o1, "PNG")
     p2.save(o2, "PNG")
     return [o1, o2]
