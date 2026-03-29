@@ -2,21 +2,11 @@
 bubble_translator.py
 Translates manga/manhwa speech bubbles using manga-image-translator.
 
-PRIMARY — manga-image-translator (GitHub):
-  Install once:
-    pip install git+https://github.com/zyddnys/manga-image-translator.git
-  Or clone and run setup:
-    git clone https://github.com/zyddnys/manga-image-translator
-    cd manga-image-translator && pip install -e .
+Routing:
+  IONOS VPS  — runs manga-image-translator directly via venv311
+  Pi         — SSHes to IONOS, uploads panel, runs MIT, downloads result
 
-  Invoked via subprocess CLI:
-    python -m manga_translator --target-lang ENG \\
-        --input-files panel.jpg --dest panel_en.png
-
-FALLBACK — PIL manual approach (used when manga-image-translator is not installed):
-  Calls Groq vision to locate bubbles, then erases + rewrites text with PIL.
-  Covers speech_bubble / thought_bubble / narration (translated) and
-  sfx / title (erased, not replaced).
+FALLBACK (both devices) — PIL + Groq vision when MIT fails or is unavailable.
 
 Cached per panel — skips if _en.png already exists.
 Also handles tall panel scaling (see split_tall_panels).
@@ -33,7 +23,16 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "config", ".env"))
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+try:
+    from modules.paths import DEVICE
+except ImportError:
+    from paths import DEVICE
+
+GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "")
+IONOS_HOST     = os.getenv("IONOS_HOST", "50.21.187.232")
+IONOS_USER     = os.getenv("IONOS_USER", "root")
+IONOS_PASSWORD = os.getenv("IONOS_PASSWORD", "9LLtMIg3")
+IONOS_PYTHON   = "/root/manhwa-automation/venv311/bin/python3.11"
 
 FONT_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -65,93 +64,147 @@ def _lang_display(code):
     return LANG_NAMES.get(code, code)
 
 
-# ── manga-image-translator (primary) ─────────────────────────────────────────
+# ── manga-image-translator on IONOS (primary) ────────────────────────────────
 
-def _mit_available():
-    """Return True if manga_translator CLI module is importable."""
-    try:
-        result = subprocess.run(
-            ["python3", "-c", "import manga_translator"],
-            capture_output=True, timeout=10,
-        )
-        return result.returncode == 0
-    except Exception:
-        return False
-
-
-def _translate_with_mit(image_path, en_path):
+def _run_mit_local(image_path, en_path):
     """
-    Run manga-image-translator via subprocess CLI.
-    Writes the result directly to en_path.
-    Returns True on success, False on failure.
-
-    CLI usage:
-        python3 -m manga_translator \\
-            --target-lang ENG \\
-            --input-files <image_path> \\
-            --dest <en_path> \\
-            --translator google \\
-            --detector default \\
-            --no-cuda
+    Run manga-image-translator locally using venv311 (IONOS only).
+    Returns True on success.
     """
-    # manga-image-translator writes output next to input by default;
-    # use a temp dir so we control the output filename.
     with tempfile.TemporaryDirectory() as tmp_dir:
-        # Copy input into temp dir so output lands alongside it
         tmp_in = os.path.join(tmp_dir, os.path.basename(image_path))
         shutil.copy2(image_path, tmp_in)
 
         cmd = [
-            "python3", "-m", "manga_translator",
+            IONOS_PYTHON, "-m", "manga_translator",
             "--target-lang", "ENG",
             "--input-files", tmp_in,
             "--translator", "google",
             "--detector", "default",
             "--no-cuda",
-            "--verbose",
         ]
-
         try:
             result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                cwd=tmp_dir,
+                cmd, capture_output=True, text=True, timeout=300, cwd=tmp_dir,
             )
         except subprocess.TimeoutExpired:
-            print("  [BubbleTranslator] manga-image-translator timed out")
+            print("  [BubbleTranslator] MIT local timed out")
             return False
         except Exception as e:
-            print(f"  [BubbleTranslator] manga-image-translator error: {e}")
+            print(f"  [BubbleTranslator] MIT local error: {e}")
             return False
 
         if result.returncode != 0:
-            print(f"  [BubbleTranslator] manga-image-translator failed "
-                  f"(exit {result.returncode})")
             if result.stderr:
-                print(f"    stderr: {result.stderr[-300:]}")
+                print(f"  [BubbleTranslator] MIT stderr: {result.stderr[-300:]}")
             return False
 
-        # Find the output file — MIT typically writes <name>_translated.<ext>
-        # or places it in a translated/ subdirectory
         candidates = []
         for root, _, files in os.walk(tmp_dir):
             for f in files:
                 fp = os.path.join(root, f)
-                if fp == tmp_in:
-                    continue
-                if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                if fp != tmp_in and f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
                     candidates.append(fp)
 
         if not candidates:
-            print("  [BubbleTranslator] manga-image-translator produced no output file")
             return False
 
-        # Pick the largest output file (most likely the translated panel)
         best = max(candidates, key=lambda p: os.path.getsize(p))
         shutil.copy2(best, en_path)
         return True
+
+
+def _run_mit_via_ssh(image_path, en_path):
+    """
+    SSH to IONOS from Pi: upload panel, run MIT in venv311, download result.
+    Returns True on success.
+    """
+    try:
+        import paramiko
+    except ImportError:
+        print("  [BubbleTranslator] paramiko not installed — cannot SSH to IONOS")
+        return False
+
+    fname      = os.path.basename(image_path)
+    remote_in  = f"/tmp/bt_{fname}"
+    remote_out = f"/tmp/bt_{os.path.splitext(fname)[0]}_en.png"
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            hostname=IONOS_HOST,
+            username=IONOS_USER,
+            password=IONOS_PASSWORD,
+            timeout=30,
+        )
+        client.get_transport().set_keepalive(60)
+
+        # Upload panel
+        sftp = client.open_sftp()
+        sftp.put(image_path, remote_in)
+        sftp.close()
+
+        # Run MIT on IONOS
+        cmd = (
+            f"{IONOS_PYTHON} -m manga_translator "
+            f"--target-lang ENG --input-files {remote_in} "
+            f"--translator google --detector default --no-cuda"
+        )
+        _, stdout, stderr = client.exec_command(cmd)
+        exit_code = stdout.channel.recv_exit_status()
+        if exit_code != 0:
+            err = stderr.read().decode(errors="replace").strip()
+            if err:
+                print(f"  [BubbleTranslator] SSH MIT stderr: {err[-300:]}")
+            # Try to clean up and bail
+            client.exec_command(f"rm -f {remote_in}")
+            return False
+
+        # MIT typically writes alongside input; find translated file
+        find_cmd = f"find /tmp -name 'bt_*' -newer {remote_in} 2>/dev/null"
+        _, out_stream, _ = client.exec_command(find_cmd)
+        candidates = [
+            l.strip() for l in out_stream.read().decode().splitlines()
+            if l.strip() and l.strip() != remote_in
+            and l.strip().lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+        ]
+
+        if not candidates:
+            # Fallback: check expected translated/ subdir
+            base_noext = os.path.splitext(remote_in)[0]
+            candidates = [f"{base_noext}_translated.png"]
+
+        # Download best candidate
+        sftp = client.open_sftp()
+        downloaded = False
+        for cand in candidates:
+            try:
+                sftp.get(cand, en_path)
+                downloaded = True
+                break
+            except Exception:
+                continue
+        sftp.close()
+
+        # Clean up remote files
+        client.exec_command(f"rm -f {remote_in} " + " ".join(candidates))
+
+        return downloaded and os.path.exists(en_path) and os.path.getsize(en_path) > 500
+
+    except Exception as e:
+        print(f"  [BubbleTranslator] SSH error: {e}")
+        return False
+    finally:
+        client.close()
+
+
+def _translate_with_mit(image_path, en_path):
+    """Route to local (IONOS) or SSH (Pi) MIT execution."""
+    if DEVICE == "ionos":
+        return _run_mit_local(image_path, en_path)
+    else:
+        return _run_mit_via_ssh(image_path, en_path)
 
 
 # ── PIL fallback ──────────────────────────────────────────────────────────────
@@ -372,17 +425,16 @@ def _translate_with_pil(image_path, en_path, language):
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-# Detect once at import time so we don't shell out on every panel
-_MIT_AVAILABLE = _mit_available()
-if _MIT_AVAILABLE:
-    print("[BubbleTranslator] manga-image-translator detected — using as primary")
-else:
-    print("[BubbleTranslator] manga-image-translator not found — using PIL/Groq fallback")
+print(f"[BubbleTranslator] Device: {DEVICE} — "
+      + ("MIT local (venv311)" if DEVICE == "ionos" else "MIT via SSH → IONOS"))
 
 
 def translate_panel(image_path, language):
     """
-    Translate one panel. Tries manga-image-translator first, falls back to PIL.
+    Translate one panel.
+    On IONOS: runs manga-image-translator locally via venv311.
+    On Pi: SSHes to IONOS, uploads panel, runs MIT, downloads result.
+    Falls back to PIL+Groq if MIT fails.
     Returns _en.png path (new or cached), or original path if nothing changed.
     """
     base    = os.path.splitext(image_path)[0]
@@ -391,14 +443,14 @@ def translate_panel(image_path, language):
     if os.path.exists(en_path) and os.path.getsize(en_path) > 500:
         return en_path
 
-    # Primary: manga-image-translator
-    if _MIT_AVAILABLE:
-        print(f"  [BubbleTranslator] MIT...", end=" ", flush=True)
-        ok = _translate_with_mit(image_path, en_path)
-        if ok and os.path.exists(en_path) and os.path.getsize(en_path) > 500:
-            print("done")
-            return en_path
-        print("fell back to PIL")
+    # Primary: manga-image-translator (local or SSH)
+    label = "MIT local" if DEVICE == "ionos" else "MIT via SSH"
+    print(f"  [BubbleTranslator] {label}...", end=" ", flush=True)
+    ok = _translate_with_mit(image_path, en_path)
+    if ok and os.path.exists(en_path) and os.path.getsize(en_path) > 500:
+        print("done")
+        return en_path
+    print("fell back to PIL")
 
     # Fallback: PIL + Groq vision
     ok = _translate_with_pil(image_path, en_path, language)

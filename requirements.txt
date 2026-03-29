@@ -11,22 +11,19 @@ openai                         # OpenAI SDK (optional fallback)
 # ── Image Processing ──────────────────────────────────────────────────────────
 Pillow                         # PIL image editing (thumbnails, bubble translation fallback)
 numpy                          # Array operations (MoviePy frames)
+opencv-python                  # cv2 — used by manga-image-translator and story filter
 
 # ── Manga bubble translation (PRIMARY) ────────────────────────────────────────
 # manga-image-translator is NOT on PyPI. Install from GitHub:
 #
-#   git clone https://github.com/zyddnys/manga-image-translator
-#   cd manga-image-translator
-#   pip install -r requirements.txt
-#   pip install -e .
+#   pip install git+https://github.com/zyddnys/manga-image-translator.git
 #
-# Requires: torch (CPU or CUDA), transformers, opencv-python, etc.
-# See: https://github.com/zyddnys/manga-image-translator#installation
-#
-# Without it the pipeline falls back to PIL + Groq vision (works but less accurate).
+# Requires: torch, torchvision, opencv-python, scikit-image, etc.
+# All heavy deps install automatically via the git+ install.
+# Run in venv311 (Python 3.11) only — venv (Python 3.12) uses PIL fallback.
 
 # ── Video / Audio ─────────────────────────────────────────────────────────────
-moviepy==1.0.3                 # Video assembly (fallback renderer)
+moviepy                        # Video assembly (fallback renderer) — 2.x
 ffmpeg-python                  # FFmpeg Python bindings
 yt-dlp                         # YouTube Audio Library music download
 
@@ -43,9 +40,6 @@ shotstack-sdk                  # Shotstack video rendering API
 
 # ── Spreadsheet / Logging ─────────────────────────────────────────────────────
 openpyxl                       # manhwa_log.xlsx run logging
-
-# ── Networking ────────────────────────────────────────────────────────────────
-paramiko                       # SSH (listed above, pip deduplicates)
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
 tqdm                           # Progress bars

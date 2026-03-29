@@ -27,12 +27,16 @@ from googleapiclient.http import MediaFileUpload
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "config", ".env"))
 
+try:
+    from modules.paths import VAULT_ROOT
+except ImportError:
+    from paths import VAULT_ROOT
+
 CREDENTIALS_FILE = os.path.join(
     os.path.dirname(__file__), "..", "config", "youtube_credentials.json"
 )
-TOKEN_FILE = os.path.join(
-    os.path.dirname(__file__), "..", "config", "token.pickle"
-)
+# Token lives in VAULT_ROOT/config so it's accessible from both Pi and IONOS
+TOKEN_FILE = os.path.join(VAULT_ROOT, "config", "token.pickle")
 SCOPES = [
     "https://www.googleapis.com/auth/youtube",
     "https://www.googleapis.com/auth/youtube.upload",

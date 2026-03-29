@@ -18,10 +18,16 @@ The empty list is a segments placeholder for interface compatibility.
 
 import os
 import re
+import subprocess
 
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "config", ".env"))
+
+try:
+    from modules.paths import DEVICE, VAULT_ROOT, PYTHON_CMD
+except ImportError:
+    from paths import DEVICE, VAULT_ROOT, PYTHON_CMD
 
 IONOS_HOST      = os.getenv("IONOS_HOST", "")
 IONOS_USER      = os.getenv("IONOS_USER", "root")
@@ -116,17 +122,66 @@ def _scp_put(client, local_path, remote_path):
 
 # ── Public entry point ─────────────────────────────────────────────────────────
 
+def _render_local(scenes, image_paths, audio_paths, music_path,
+                  run_id, manhwa, chapter_number):
+    """
+    Run render.py directly on the IONOS VPS (no SSH needed — we are already here).
+    Uses PYTHON_CMD from paths.py (python3.11 in venv311).
+    """
+    render_script = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "scripts", "render.py"
+    )
+    if not os.path.exists(render_script):
+        print(f"[IONOS-local] render.py not found at {render_script}")
+        return None, []
+
+    ch         = int(chapter_number)
+    out_dir    = chapter_output_dir(manhwa["title"], chapter_number)
+    local_out  = os.path.join(out_dir, f"{run_id}_final.mp4")
+
+    cmd = [
+        PYTHON_CMD, "-u", render_script,
+        "--run_id", run_id,
+        "--manhwa", manhwa["title"],
+        "--chapter", str(ch),
+        "--vault", VAULT_ROOT,
+    ]
+    print(f"[IONOS-local] Running render.py locally with {PYTHON_CMD}")
+    try:
+        result = subprocess.run(cmd, timeout=1800)
+        if result.returncode != 0:
+            print(f"[IONOS-local] render.py exited {result.returncode}")
+            return None, []
+    except subprocess.TimeoutExpired:
+        print("[IONOS-local] render.py timed out")
+        return None, []
+    except Exception as e:
+        print(f"[IONOS-local] Error: {e}")
+        return None, []
+
+    if not os.path.exists(local_out):
+        print(f"[IONOS-local] Output not found: {local_out}")
+        return None, []
+
+    mb = os.path.getsize(local_out) / (1024 * 1024)
+    print(f"[IONOS-local] Done: {os.path.basename(local_out)} ({mb:.1f} MB)")
+    return local_out, []
+
+
 def render_with_ionos(scenes, image_paths, audio_paths, music_path,
                       run_id, manhwa, chapter_number, **kwargs):
     """
-    Vault-mount render pipeline:
-      1. Upload render.py to /tmp/ on VPS
-      2. Run render.py — reads/writes directly from the shared vault mount
-      3. Verify output exists locally (already written to vault)
-      4. Clean up /tmp/ on VPS
+    Vault-mount render pipeline.
+    On IONOS: runs render.py locally (no SSH needed).
+    On Pi:    SSHes to IONOS, uploads render.py, runs it via vault mount.
 
     Returns (video_path, []) on success, (None, []) on failure.
     """
+    # When already on IONOS, skip SSH entirely
+    if DEVICE == "ionos":
+        return _render_local(scenes, image_paths, audio_paths, music_path,
+                             run_id, manhwa, chapter_number)
+
     if not IONOS_HOST:
         print("[IONOS] IONOS_HOST not set in config/.env — skipping")
         return None, []
@@ -153,10 +208,13 @@ def render_with_ionos(scenes, image_paths, audio_paths, music_path,
         client = _connect()
         print("OK")
 
-        # 2. Ensure dependencies on VPS
+        # 2. Ensure dependencies on VPS (use Aliyun mirror — PyPI is blocked on IONOS)
         _run(client, "which ffmpeg || apt-get install -y ffmpeg -qq", timeout=120)
         _run(client,
-             "pip3 install moviepy pillow --break-system-packages -q",
+             "pip3 install moviepy pillow"
+             " -i https://mirrors.aliyun.com/pypi/simple/"
+             " --trusted-host mirrors.aliyun.com"
+             " --break-system-packages -q",
              timeout=180)
 
         # 3. Upload render.py

@@ -36,7 +36,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "
 from modules.paths           import (
     chapter_audio_dir, chapter_panels_dir, chapter_output_dir,
     chapter_final_video, ensure_chapter_dirs, safe_name,
-    MUSIC_DIR, THUMB_DIR
+    MUSIC_DIR, THUMB_DIR, DEVICE
 )
 from modules.session_manager import (
     get_or_create_session, update_session, advance_state,
@@ -205,9 +205,11 @@ def run_chapter(manhwa, chapter):
     run_id  = session["run_id"]
     state   = session["state"]
 
+    import socket as _socket
     print(f"\n{'═'*60}")
     print(f"  {title} — Chapter {chapter}")
     print(f"  Run ID: {run_id} | State: {state}")
+    print(f"  Device: {DEVICE} ({_socket.gethostname()})")
     print(f"{'═'*60}")
 
     ensure_chapter_dirs(title, chapter)
@@ -386,7 +388,8 @@ def run_chapter(manhwa, chapter):
             update_session(title, chapter, music_path=music_path)
 
     # ── STEP 5: Render + upload segments one at a time ────────────────────────
-    USE_IONOS = os.getenv("USE_IONOS", "false").lower() == "true"
+    # Auto-enable IONOS renderer when running on the VPS
+    USE_IONOS = (DEVICE == "ionos") or (os.getenv("USE_IONOS", "false").lower() == "true")
     step(5, "Rendering and uploading 15-min segments (one at a time)")
 
     # Align lists

@@ -29,6 +29,23 @@ Structure:
 
 import os
 import re
+import socket
+
+# ── Device detection ──────────────────────────────────────────────────────────
+
+def get_device():
+    """Return 'ionos' when running on the VPS, 'pi' when on the Raspberry Pi."""
+    hostname = socket.gethostname().lower()
+    if "thirsty-fermi" in hostname:
+        return "ionos"
+    if "raspberrypi" in hostname:
+        return "pi"
+    # Fallback: check for vault mount (Pi only)
+    if os.path.exists("/mnt/vault"):
+        return "pi"
+    return "ionos"
+
+DEVICE = get_device()
 
 # ── Root ──────────────────────────────────────────────────────────────────────
 
@@ -44,10 +61,21 @@ def _load_vault_root():
         for line in open(env_path):
             if line.strip().startswith("VAULT_ROOT="):
                 return line.strip().split("=", 1)[1].strip()
-    # Last resort: project root (parent of the modules/ directory)
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Device-based default
+    if DEVICE == "pi":
+        return "/mnt/vault/youtube_project"
+    return "/root/manhwa-automation"
 
-VAULT_ROOT   = _load_vault_root()
+VAULT_ROOT = _load_vault_root()
+
+# ── Per-device runtime config ─────────────────────────────────────────────────
+
+if DEVICE == "pi":
+    PYTHON_CMD = "python"
+    VENV_PATH  = "/mnt/vault/youtube_project/ybot"
+else:
+    PYTHON_CMD = "python3.11"
+    VENV_PATH  = "/root/manhwa-automation/venv311"
 ASSETS_DIR   = os.path.join(VAULT_ROOT, "assets")
 SESSIONS_DIR = os.path.join(VAULT_ROOT, "sessions")
 
