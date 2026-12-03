@@ -208,8 +208,10 @@ def _trigger_workflow(run_id, manhwa_title, chapter, asset_url):
         f"https://api.github.com/repos/{GITHUB_REPO}"
         f"/actions/workflows/render_video.yml/dispatches"
     )
+    # Keep workflow runs isolated on the optimization branch until promoted.
+    workflow_ref = os.getenv("GITHUB_BRANCH", "optimization").strip() or "optimization"
     data = {
-        "ref": "main",
+        "ref": workflow_ref,
         "inputs": {
             "run_id":    run_id,
             "manhwa":    manhwa_title,
@@ -219,7 +221,7 @@ def _trigger_workflow(run_id, manhwa_title, chapter, asset_url):
     }
     resp = requests.post(url, json=data, headers=HEADERS, timeout=30)
     if resp.status_code == 204:
-        print(f"[GitHub] Workflow triggered for run_id={run_id}")
+        print(f"[GitHub] Workflow triggered for run_id={run_id} on {workflow_ref}")
         return True
     print(f"[GitHub] Trigger failed: {resp.status_code} {resp.text[:200]}")
     return False
