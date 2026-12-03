@@ -44,7 +44,11 @@ jobs:
           key: pip-${{ hashFiles('requirements.txt') }}
 
       - name: Install Python deps
-        run: pip3 install Pillow requests python-dotenv
+        run: python3 -m venv .venv
+      - name: Install render dependencies
+        run: |
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install 'moviepy>=2,<3' 'numpy>=1.26,<3' 'Pillow>=10,<12'
 
       - name: Download assets
         run: |
@@ -55,18 +59,28 @@ jobs:
             "${{ github.event.inputs.asset_url }}"
           ls -lh assets.zip
           unzip -q assets.zip -d render_assets
-          ls -la render_assets/
+          mkdir -p render_assets/youtube_project/assets/{panels,audio,music,output}
+          cp -a render_assets/panels/. render_assets/youtube_project/assets/panels/
+          cp -a render_assets/audio/. render_assets/youtube_project/assets/audio/
+          if [ -d render_assets/music ]; then cp -a render_assets/music/. render_assets/youtube_project/assets/music/; fi
+          SAFE_MANHWA=$(printf '%s' '${{ github.event.inputs.manhwa }}' | sed 's/[^a-zA-Z0-9_]/_/g')
+          CH_DIR=$(printf 'ch%03d' '${{ github.event.inputs.chapter }}')
+          OUT_DIR="render_assets/youtube_project/assets/output/${SAFE_MANHWA}/${CH_DIR}"
+          mkdir -p "$OUT_DIR"
+          if [ -f render_assets/narrations.json ]; then cp render_assets/narrations.json "$OUT_DIR/narrations.json"; fi
 
       - name: Build video
         run: |
-          python3 .github/scripts/render.py \
+          .venv/bin/python .github/scripts/render.py \
             --run_id "${{ github.event.inputs.run_id }}" \
             --manhwa "${{ github.event.inputs.manhwa }}" \
-            --chapter "${{ github.event.inputs.chapter }}"
+            --chapter "${{ github.event.inputs.chapter }}" \
+            --vault render_assets
 
       - name: Upload finished video
         uses: actions/upload-artifact@v4
         with:
           name: video-${{ github.event.inputs.run_id }}
           path: output/*.mp4
+          if-no-files-found: error
           retention-days: 3
