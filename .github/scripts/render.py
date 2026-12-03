@@ -112,6 +112,9 @@ def main():
     if not audio_files:
         print("No audio files")
         sys.exit(1)
+    if len(panels) < len(audio_files):
+        print(f"Not enough panels for audio scenes: {len(panels)} panels, {len(audio_files)} audio files")
+        sys.exit(1)
 
     narration_file = os.path.join(output_dir, "narrations.json")
     narrations     = json.load(open(narration_file)) if os.path.exists(narration_file) else {}
