@@ -76,6 +76,11 @@ jobs:
             --manhwa "${{ github.event.inputs.manhwa }}" \
             --chapter "${{ github.event.inputs.chapter }}" \
             --vault render_assets
+          SAFE_MANHWA=$(printf '%s' '${{ github.event.inputs.manhwa }}' | sed 's/[^a-zA-Z0-9_]/_/g')
+          CH_DIR=$(printf 'ch%03d' '${{ github.event.inputs.chapter }}')
+          mkdir -p output
+          cp "render_assets/youtube_project/assets/output/${SAFE_MANHWA}/${CH_DIR}/${{ github.event.inputs.run_id }}_final.mp4" output/
+          test -s "output/${{ github.event.inputs.run_id }}_final.mp4"
 
       - name: Upload finished video
         uses: actions/upload-artifact@v4
