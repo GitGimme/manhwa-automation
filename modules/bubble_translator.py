@@ -31,7 +31,7 @@ except ImportError:
 GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "")
 IONOS_HOST     = os.getenv("IONOS_HOST", "50.21.187.232")
 IONOS_USER     = os.getenv("IONOS_USER", "root")
-IONOS_PASSWORD = os.getenv("IONOS_PASSWORD", "9LLtMIg3")
+IONOS_PASSWORD = os.getenv("IONOS_PASSWORD", "")
 IONOS_PYTHON   = "/root/manhwa-automation/venv311/bin/python3.11"
 
 FONT_PATH = os.path.join(
