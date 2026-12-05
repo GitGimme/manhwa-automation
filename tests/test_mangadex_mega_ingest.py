@@ -61,7 +61,8 @@ class MangaDexMegaIngestTests(unittest.TestCase):
         self.assertTrue(result["verified"])
         self.assertFalse(result["already_archived"])
 
-    def test_rejects_small_downloads(self):
+    @patch("modules.mangadex_mega_ingest.shutil.which", return_value="/usr/bin/rclone")
+    def test_rejects_small_downloads(self, which):
         response = FakeResponse([b"tiny"])
         with self.assertRaises(MangaDexIngestError):
             _stream_response_to_mega(response, "mega:archive/panel.png",
