@@ -42,13 +42,17 @@ def main():
     if not panels:
         parser.error("No supported panel images found in " + str(panel_dir))
 
-    output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else None
+    if args.output_dir:
+        output_dir = Path(args.output_dir).expanduser().resolve()
+    else:
+        series_slug = re.sub(r"[^A-Za-z0-9_]", "_", args.title)
+        output_dir = Path.home() / "manhwa-samples" / series_slug / ("ch%03d" % args.chapter)
     print("Panels found:", len(panels))
     print("Running chapter-wide OCR, context, translation and visual adaptation...")
     result = localize_and_adapt_chapter(
         panel_paths=[str(path) for path in panels],
         manhwa_title=args.title, chapter_number=args.chapter,
-        language=args.language, output_dir=str(output_dir) if output_dir else None,
+        language=args.language, output_dir=str(output_dir),
         vision_model=args.vision_model, text_model=args.text_model)
     print("Status:", result["status"])
     print("Originals:", panel_dir)
