@@ -16,6 +16,7 @@ class MegaStorageError(RuntimeError):
 
 def safe_remote_component(value):
     component = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value).strip())
+    component = re.sub(r"^[._-]+", "", component)
     if component in {"", ".", ".."}:
         raise MegaStorageError("Invalid empty or unsafe MEGA path component.")
     return component
