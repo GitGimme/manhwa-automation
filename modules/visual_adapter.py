@@ -252,6 +252,6 @@ def adapt_chapter(source_manifest_path, translation_manifest_path,
         "status": "review_required" if review else "adapted",
     }
     report_path = localized_dir / "visual_adaptation_report.json"
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
     return report
