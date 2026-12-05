@@ -185,6 +185,11 @@ def adapt_panel(source_path, segments, cleaned_path, localized_path,
         if _render_segment(draw, translated, box, font_path=font_path,
                            min_size=min_font_size):
             rendered_ids.append(segment_id)
+            if str(segment.get("text_type", "")).lower() == "sfx":
+                review.append({
+                    "id": segment_id,
+                    "reason": "Stylized sound effects need art-directed lettering review."
+                })
         else:
             review.append({
                 "id": segment_id,
@@ -247,9 +252,9 @@ def adapt_chapter(source_manifest_path, translation_manifest_path,
         results.append(result)
 
     review = []
-    for result in results:
+    for panel_index, result in enumerate(results):
         for item in result["review_required"]:
-            review.append(item)
+            review.append({"panel_index": panel_index, **item})
     report = {
         "schema_version": 1,
         "manhwa": source_data.get("manhwa"),
