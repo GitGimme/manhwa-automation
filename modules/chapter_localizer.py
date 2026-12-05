@@ -60,8 +60,12 @@ def extract_panel_text(client, path, index, language, model=DEFAULT_VISION_MODEL
         ". Read ALL visible text verbatim; do not translate or invent. Return JSON "
         "with a segments array. Each segment has id (" + prefix + "_T001 etc), "
         "source_text, text_type (dialogue|thought|narration|sfx|sign|other), "
-        "x_pct, y_pct, w_pct, h_pct (tight numeric percentages 0-100 from top-left), "
-        "visual_style, region_style, confidence (0-1). Include sound effects and "
+        "bbox: x_pct, y_pct, w_pct, h_pct (tight box around original letters). "
+        "Also provide layout_x_pct, layout_y_pct, layout_w_pct, layout_h_pct: "
+        "the usable interior area for replacement English text (inside bubble/caption "
+        "borders, excluding tails; for free SFX use the text area). All coordinates "
+        "are numeric percentages 0-100 from top-left. Include visual_style, region_style, "
+        "confidence (0-1). Include sound effects and "
         "story-relevant background text. Empty array if no legible text.")
     result = _chat_json(client, model, [{"role":"user","content":[
         {"type":"image_url","image_url":{"url":"data:"+mime+";base64,"+data}},
@@ -77,13 +81,19 @@ def extract_panel_text(client, path, index, language, model=DEFAULT_VISION_MODEL
         for key in ("x_pct","y_pct","w_pct","h_pct"):
             try: bbox[key] = float(item.get(key,0))
             except (TypeError,ValueError): bbox[key] = 0.0
+        layout_bbox = {}
+        for key, source_key in (("x_pct","layout_x_pct"),("y_pct","layout_y_pct"),
+                                ("w_pct","layout_w_pct"),("h_pct","layout_h_pct")):
+            try: layout_bbox[key] = float(item.get(source_key, bbox[key]))
+            except (TypeError,ValueError): layout_bbox[key] = bbox[key]
         try: confidence = float(item.get("confidence",0.5))
         except (TypeError,ValueError): confidence = 0.5
         output.append({
             "id":str(item.get("id") or prefix+"_T"+str(len(output)+1).zfill(3)),
             "panel_index":index, "panel_path":str(path), "source_text":source,
             "text_type":str(item.get("text_type","other")).lower(),
-            "bbox_pct":bbox, "visual_style":str(item.get("visual_style","")),
+            "bbox_pct":bbox, "layout_bbox_pct":layout_bbox,
+            "visual_style":str(item.get("visual_style","")),
             "region_style":str(item.get("region_style","")),
             "confidence":max(0.0,min(1.0,confidence))})
     return output
