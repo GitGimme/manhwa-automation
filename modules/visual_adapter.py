@@ -136,15 +136,21 @@ def adapt_panel(source_path, segments, cleaned_path, localized_path,
         rgb = original.convert("RGB")
     width, height = rgb.size
     mask = np.zeros((height, width), dtype=np.uint8)
-    boxes = {}
+    mask_boxes = {}
+    layout_boxes = {}
     review = []
     for segment in segments:
         segment_id = str(segment.get("id", "unknown"))
         try:
-            box = _bbox_pixels(segment.get("bbox_pct"), width, height,
-                               padding_pct=mask_padding_pct)
-            boxes[segment_id] = box
-            left, top, right, bottom = box
+            mask_box = _bbox_pixels(segment.get("bbox_pct"), width, height,
+                                    padding_pct=mask_padding_pct)
+            layout_box = _bbox_pixels(
+                segment.get("layout_bbox_pct") or segment.get("bbox_pct"),
+                width, height, padding_pct=0
+            )
+            mask_boxes[segment_id] = mask_box
+            layout_boxes[segment_id] = layout_box
+            left, top, right, bottom = mask_box
             cv2.rectangle(mask, (left, top), (right - 1, bottom - 1), 255, -1)
         except VisualAdaptationError as exc:
             review.append({"id": segment_id, "reason": str(exc)})
@@ -168,7 +174,7 @@ def adapt_panel(source_path, segments, cleaned_path, localized_path,
     rendered_ids = []
     for segment in segments:
         segment_id = str(segment.get("id", "unknown"))
-        box = boxes.get(segment_id)
+        box = layout_boxes.get(segment_id)
         translated = str(segment.get("translated_text", "")).strip()
         if not box:
             continue
