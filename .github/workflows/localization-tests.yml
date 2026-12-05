@@ -7,6 +7,11 @@ on:
       - "modules/chapter_localizer.py"
       - "modules/visual_adapter.py"
       - "modules/localization_pipeline.py"
+      - "modules/mega_storage.py"
+      - "scripts/localize_sample_chapter.py"
+      - "docs/MEGA_STORAGE.md"
+      - "docs/CHAPTER_LOCALIZATION.md"
+      - "docs/VISUAL_ADAPTATION.md"
       - "tests/**"
       - ".github/workflows/localization-tests.yml"
   push:
