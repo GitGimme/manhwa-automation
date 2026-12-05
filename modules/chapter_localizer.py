@@ -172,6 +172,9 @@ def process_chapter(panel_paths, manhwa_title, chapter_number, language,
         panels.append({"panel_index":index,"source_path":str(path),
                        "segment_ids":[s["id"] for s in extracted]})
         segments.extend(extracted)
+    segment_ids = [segment["id"] for segment in segments]
+    if len(segment_ids) != len(set(segment_ids)):
+        raise LocalizationError("OCR returned duplicate segment IDs in this chapter.")
     _atomic_json(root/"source_text.json",{
         "schema_version":1,"manhwa":manhwa_title,"chapter":int(chapter_number),
         "source_language":language,"panels":panels,"segments":segments})
