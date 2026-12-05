@@ -11,8 +11,8 @@ from modules.chapter_localizer import (
 
 class ChapterLocalizerTests(unittest.TestCase):
     def test_parses_json_fence(self):
-        self.assertEqual(_json_from_response('\\x60\\x60\\x60json\\n{"segments": []}\\n\\x60\\x60\\x60'),
-                         {"segments": []})
+        fenced = chr(96) * 3 + "json" + chr(10) + '{"segments": []}' + chr(10) + chr(96) * 3
+        self.assertEqual(_json_from_response(fenced), {"segments": []})
 
     def test_rejects_non_json(self):
         with self.assertRaises(LocalizationError):
