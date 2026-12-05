@@ -26,3 +26,12 @@ and classical inpainting can damage complex line art, gradients, faces, overlapp
 artwork, and stylized sound effects. Inspect the cleaned image before accepting the
 English-lettered version. Difficult regions need a stronger inpainting backend or
 manual correction. Text-fit failures are not silently approved.
+
+
+## Separate mask and lettering geometry
+
+The OCR manifest carries `bbox_pct` for the original text mask and
+`layout_bbox_pct` for the usable interior of its speech bubble or caption.
+Only the tight source-text mask is inpainted; the English text is fitted into the
+larger layout region. If OCR cannot identify a usable layout region, it falls back
+to the source-text box and the result may be flagged for review.
