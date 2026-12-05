@@ -44,6 +44,9 @@ def _font(font_path, size):
     try:
         if font_path and Path(font_path).is_file():
             return ImageFont.truetype(font_path, size=size)
+        project_font = Path(__file__).resolve().parent.parent / "assets" / "Roboto-Bold.ttf"
+        if project_font.is_file():
+            return ImageFont.truetype(str(project_font), size=size)
         return ImageFont.truetype("DejaVuSans.ttf", size=size)
     except OSError:
         return ImageFont.load_default()
@@ -136,7 +139,6 @@ def adapt_panel(source_path, segments, cleaned_path, localized_path,
         rgb = original.convert("RGB")
     width, height = rgb.size
     mask = np.zeros((height, width), dtype=np.uint8)
-    mask_boxes = {}
     layout_boxes = {}
     review = []
     for segment in segments:
@@ -148,7 +150,6 @@ def adapt_panel(source_path, segments, cleaned_path, localized_path,
                 segment.get("layout_bbox_pct") or segment.get("bbox_pct"),
                 width, height, padding_pct=0
             )
-            mask_boxes[segment_id] = mask_box
             layout_boxes[segment_id] = layout_box
             left, top, right, bottom = mask_box
             cv2.rectangle(mask, (left, top), (right - 1, bottom - 1), 255, -1)
