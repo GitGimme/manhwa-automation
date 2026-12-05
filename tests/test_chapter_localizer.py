@@ -3,12 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from modules.chapter_localizer import LocalizationError, _atomic_json, _json_from_response
+from modules.chapter_localizer import (
+    LocalizationError, _atomic_json, _json_from_response,
+    translate_chapter_segments,
+)
 
 
 class ChapterLocalizerTests(unittest.TestCase):
     def test_parses_json_fence(self):
-        self.assertEqual(_json_from_response('{"segments": []}'), {"segments": []})
+        self.assertEqual(_json_from_response('\\x60\\x60\\x60json\\n{"segments": []}\\n\\x60\\x60\\x60'),
+                         {"segments": []})
 
     def test_rejects_non_json(self):
         with self.assertRaises(LocalizationError):
@@ -20,6 +24,31 @@ class ChapterLocalizerTests(unittest.TestCase):
             _atomic_json(path, {"text": "こんにちは", "items": [1, 2]})
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
                              {"text": "こんにちは", "items": [1, 2]})
+
+    def test_translation_rejects_missing_segment(self):
+        class FakeClient:
+            class Chat:
+                class Completions:
+                    @staticmethod
+                    def create(**kwargs):
+                        class Message:
+                            content = '{"translations":[{"id":"P001_T001","translated_text":"Hello"}]}'
+                        class Choice:
+                            message = Message()
+                        class Response:
+                            choices = [Choice()]
+                        return Response()
+                completions = Completions()
+            chat = Chat()
+
+        segments = [
+            {"id":"P001_T001","panel_index":0,"text_type":"dialogue","source_text":"Hola","confidence":0.9},
+            {"id":"P001_T002","panel_index":0,"text_type":"dialogue","source_text":"Adiós","confidence":0.9},
+        ]
+        context = {"chapter_summary":"","characters":[],"glossary":[],
+                   "continuity_notes":[],"uncertain_items":[]}
+        with self.assertRaises(LocalizationError):
+            translate_chapter_segments(FakeClient(),"Test",1,"es",segments,context)
 
 
 if __name__ == "__main__":
