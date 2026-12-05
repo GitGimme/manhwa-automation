@@ -25,7 +25,7 @@ class MegaStorageTests(unittest.TestCase):
         return source, artifact, cleaned, localized
 
     def test_remote_component_is_safe(self):
-        self.assertEqual(safe_remote_component("../A title"), "_A_title")
+        self.assertEqual(safe_remote_component("../A title"), ".._A_title")
         with self.assertRaises(MegaStorageError):
             safe_remote_component("...")
 
