@@ -1,5 +1,6 @@
 """Verified, non-destructive uploads of localization outputs to MEGA via rclone."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -85,10 +86,9 @@ def upload_localization_outputs(source_paths, artifact_dir, cleaned_dir, localiz
     for name in ("source_text.json", "chapter_context.json", "translations.json",
                  "visual_adaptation_report.json"):
         path = artifact_dir / name
-        if path.is_file():
-            files.append((path, panel_dir + "/manifests/" + name))
-    if not any(remote.endswith("/manifests/visual_adaptation_report.json") for _, remote in files):
-        raise MegaStorageError("Visual adaptation report is missing; refusing incomplete upload.")
+        if not path.is_file():
+            raise MegaStorageError("Required localization manifest is missing: " + name)
+        files.append((path, panel_dir + "/manifests/" + name))
 
     uploaded = [_upload_and_verify(local, remote) for local, remote in files]
     report = {"schema_version": 1, "remote_root": root, "manhwa": manhwa_title,
@@ -100,13 +100,13 @@ def upload_localization_outputs(source_paths, artifact_dir, cleaned_dir, localiz
     fd, temporary = tempfile.mkstemp(prefix="mega_upload_manifest.", suffix=".tmp",
                                      dir=str(artifact_dir))
     try:
-        with __import__("os").fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(report, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
-        __import__("os").replace(temporary, report_path)
+        os.replace(temporary, report_path)
     except Exception:
         try:
-            __import__("os").unlink(temporary)
+            os.unlink(temporary)
         except OSError:
             pass
         raise
